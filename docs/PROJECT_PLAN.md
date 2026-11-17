@@ -650,6 +650,7 @@ from the active queue.
 
 | WIP | Active disposition | Plan destination |
 |---|---|---|
+| `CRM-V3-COMMERCIAL-RECOVERY-MASTER-PLAN` | Stage 1 local fix complete: unknown qualification retries with a bounded budget and cannot promote CURRENT opportunities; unresolved protected results go to review. Production is unchanged; release and the 26-row repair remain pending. See `docs/wip/WIP_CRM_V3_QUALIFICATION_TERMINAL_STATE_REPAIR_1.md`. | Stage 1 release/canary only; later stages not started |
 | `WIP_CATEGORY_NORMALIZATION_AUDIT_ALL_V1` | Active umbrella. P0/P1/P2 evidence and coverage matrix live here. | P0, P1, P2 |
 | `WIP_EMBEDDED_PER_ROW_CATEGORY_ASSIGNMENT_V1` | `LIVE PARTIAL`: all 265 cards with normalized estimate rows now have post-parse medals (592 opportunities). 1,010 have estimate rows; 745 with rows still need AI normalization; 579 have no estimate rows. | P0, P1, P4 |
 | `WIP_ESTIMATE_ROW_VALUE_INTEGRITY_AUDIT_V1` | Phase 0 reviewed and accepted. Historical unknowns remain explicitly deferred. | P1.1, P1.2 |

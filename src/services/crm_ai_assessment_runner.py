@@ -822,7 +822,7 @@ def _run_initial_pass_deterministic(c: Dict[str, Any], crm_db, fp: str):
             ai_assessment_fingerprint = %s,
             ai_assessed_at = NOW(),
             reassessment_requested = FALSE,
-            qualification_state = 'no_commercial_entry'
+            qualification_state = 'out_of_profile'
         WHERE id = %s
         """,
         (fp, crm_id),
@@ -1742,34 +1742,85 @@ def process_item(c: Dict[str, Any], rules: List[Any], medians: Dict[str, Any], r
                     has_expert_lock,
                 )
 
-                if qwen_shadow_mode() or has_expert_lock(crm_db, crm_id):
+                shadow_mode = qwen_shadow_mode()
+                expert_locked = has_expert_lock(crm_db, crm_id)
+                if shadow_mode or expert_locked:
+                    current_qualification = crm_db.execute_scalar(
+                        "SELECT qualification_state FROM crm_procurements WHERE id = %s",
+                        (crm_id,),
+                    )
+                    unresolved_protected_result = current_qualification in (
+                        None, "unassessed", "manual_review"
+                    )
+                    protected_status = (
+                        "NEEDS_REVIEW" if unresolved_protected_result else "COMPLETED"
+                    )
+                    protected_error = None
+                    if unresolved_protected_result:
+                        protected_error = (
+                            "SHADOW_DECISION_NOT_AUTHORITATIVE"
+                            if shadow_mode
+                            else "EXPERT_LOCK_WITHOUT_QUALIFICATION"
+                        )
                     cur.execute(
                         """
                         UPDATE crm_procurements SET
-                            ai_assessment_status = 'COMPLETED',
+                            ai_assessment_status = %s,
                             ai_assessment_version = %s,
                             ai_assessment_fingerprint = %s,
                             ai_assessed_at = NOW(),
                             ai_assessment_stability = %s,
                             ai_stability_count = %s,
+                            ai_routing_error_class = %s,
+                            qualification_state = CASE WHEN %s THEN 'manual_review'
+                                                       ELSE qualification_state END,
                             reassessment_requested = FALSE
                         WHERE id = %s
                         """,
                         (
-                            new_version, fp, stability_status, stability_count,
-                            crm_id
+                            protected_status, new_version, fp, stability_status,
+                            stability_count, protected_error,
+                            unresolved_protected_result, crm_id
                         )
                     )
+                    if unresolved_protected_result:
+                        return False
                 else:
+                    qualification_unresolved = qual_state == "unassessed"
+                    current_attempts = int(
+                        crm_db.execute_scalar(
+                            "SELECT coalesce(ai_routing_attempt_count, 0) "
+                            "FROM crm_procurements WHERE id = %s",
+                            (crm_id,),
+                        ) or 0
+                    )
+                    attempts_exhausted = (
+                        qualification_unresolved
+                        and current_attempts >= MAX_ROUTING_ATTEMPTS
+                    )
+                    persisted_qualification = (
+                        "manual_review" if attempts_exhausted else qual_state
+                    )
+                    persisted_status = (
+                        "NEEDS_REVIEW" if attempts_exhausted
+                        else "FAILED" if qualification_unresolved
+                        else "COMPLETED"
+                    )
+                    qualification_error = (
+                        "QUALIFICATION_SCOPE_UNKNOWN"
+                        if qualification_unresolved
+                        else None
+                    )
                     cur.execute(
                         """
                         UPDATE crm_procurements SET
-                            ai_assessment_status = 'COMPLETED',
+                            ai_assessment_status = %s,
                             ai_assessment_version = %s,
                             ai_assessment_fingerprint = %s,
                             ai_assessed_at = NOW(),
                             ai_assessment_stability = %s,
                             ai_stability_count = %s,
+                            ai_routing_error_class = %s,
                             reassessment_requested = FALSE,
                             qualification_state = %s,
                             commercial_score = %s,
@@ -1777,11 +1828,14 @@ def process_item(c: Dict[str, Any], rules: List[Any], medians: Dict[str, Any], r
                         WHERE id = %s
                         """,
                         (
-                            new_version, fp, stability_status, stability_count,
-                            qual_state, effective_score, manual_exists,
-                            crm_id
+                            persisted_status, new_version, fp, stability_status,
+                            stability_count, qualification_error,
+                            persisted_qualification, effective_score, manual_exists,
+                            crm_id,
                         )
                     )
+                    if qualification_unresolved:
+                        return False
         # Initial V3 routing is pre-parse. Do not project category opportunity
         # rows or category medals from these hypotheses; the post-parse
         # estimate-row assessment owns that projection.
