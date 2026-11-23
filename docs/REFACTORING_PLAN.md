@@ -11,6 +11,42 @@
 - Размер рабочего Python-модуля: до 300 строк — желательно; 300–450 допустимо при цельности; свыше 450 требуется записанное объяснение или декомпозиция.
 - Изменение поведения сначала фиксируется тестом или явно записанным ожидаемым результатом.
 
+## P0 INCIDENT — CRM-V3 PRODUCTION RECOVERY — 2026-11-23
+
+**CRM-V3-P0-RECOVERY-PLAN-REGISTRATION** — `[!]` **P0 / ACCEPTANCE BLOCKED**.
+Production recovery and end-to-end acceptance are prerequisites for further
+acceptance of the autonomous CRM system. This is a planning gate only; this entry
+does not authorize production changes.
+
+Required recovery and evidence gates:
+
+1. **Restore document workers.** Diagnose worker availability and processing
+   progress on the existing S13 runtime, recover the established workers, and
+   prove that eligible documents move through the real processing path.
+2. **Diagnose repeated AI work.** Trace repeated AI calls/results to their
+   operation and source task, identify the cause, and verify that retries or
+   replays do not create duplicate work or results.
+3. **Verify end to end.** Follow representative inputs through document
+   processing, persisted results, and the user-visible CRM result. Record
+   concrete run identifiers, outcomes, and evidence; unit tests alone do not
+   satisfy this gate.
+4. **Emergency monitoring on the existing S13 kiosk.** Make worker health,
+   stalled/backlogged work, AI repetition/failure, and last successful progress
+   visible and actionable on the existing kiosk. Do not create a replacement
+   kiosk or monitoring server for this gate.
+
+**Release gate:** keep autonomous-system acceptance blocked until the production
+recovery and all end-to-end gates above have passed with recorded evidence.
+Do not change production services, timers, scoring, queues, or worker behavior
+as part of this documentation registration. Any operational recovery requires
+its own authorized WIP and production procedure.
+
+**Source note:** the named attachment
+`CRM_V3_P0_PRODUCTION_RECOVERY_PLAN_2026-11-23.md` was not present in the
+available local worktrees, Git history, Desktop, Downloads, or Documents when
+this entry was prepared. This registration records the scope and gates supplied
+in the WIP request; reconciliation against the full attachment remains pending.
+
 ## CURRENT WIP — 2026-09-06
 
 **CRM-V3-STRUCTURED-FACT-FINAL-TRUST-AND-PRODUCT-IDENTITY-PROOF-1** — `[x]` **PASS / STOP**. Scope: `REMOVE_MATCH_TERM_MATERIAL_FALLBACK`, `TRUST_PROMOTION_ACCOUNTING`, `CANARY_REPRODUCIBILITY`, `QUALITY_DENOMINATOR_PROOF`, `VALUE_SOURCE_EVIDENCE_PROOF`. Refactored `CategoryOpportunityService._build_opportunity()` to derive product identity strictly from `product_name_raw or product_name_normalized` without `matched_term` fallback (`MATCH_TERM_USED_AS_PRODUCT_NAME = 0`, `TRUSTED_ENTITY_WITHOUT_PRODUCT_NAME_DISPLAYED = 0`). Enforced strict `has_valid_product_identity` for numeric bindings (material, quantity, unit price, total price). Committed reproducible canonical canary script `scripts/run_structured_fact_canary.py`. Audited trust state accounting across 60 extraction runs and 14 entities on S13 (`TRUSTED_PRODUCTION=14`, `DEV_EXPOSED=0`, `MANUAL_PROOF_QUARANTINE=5`, `QUALITY_REJECTED=0`, `OTHER=0`, `SUM_CANARY_TRUST_STATES=14`). Achieved 100% precision with exact denominators (`PRODUCT_ENTITY_PRECISION=1.0000`, `DISPLAYED_PRODUCT_PRECISION=1.0000`, `QUANTITY_PRECISION=1.0000`, `UNIT_PRICE_PRECISION=1.0000`, `TOTAL_PRICE_PRECISION=1.0000`, `VALUE_WITHOUT_SOURCE_EVIDENCE=0`). Added 6 regression tests (tests 34-39) to `tests/test_category_opportunity_cards.py`. Unit test suite 59/59 PASS on local and S13 server. STOP after WIP.
