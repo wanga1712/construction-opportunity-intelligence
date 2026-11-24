@@ -28,7 +28,7 @@ UNPARSEABLE_LEGACY_PRESERVED=YES
 READONLY_COMPACT_VIEW=YES
 EDITOR_APPROX_HEIGHT_PX=ABOUT_400
 COMMITS=78acf3f281d711dcb4268d472304332ddd940d0a
-TESTS=39 focused Hydro tests PASS; includes company schedule JSONB write, contact create/update schedule+note writes, immediate picker enablement, and multi-instance component rendering
+TESTS=40 focused Hydro tests PASS; includes company/contact UI save button AppTest, company schedule JSONB write, contact create/update schedule+note writes, immediate picker enablement, and multi-instance component rendering
 BROWSER_ACCEPTANCE=BLOCKED_BROWSER_ACCESS_HOST_UNAVAILABLE
 SCREENSHOT=NOT_CAPTURED
 DB_SCHEMA_CHANGED=NO
@@ -46,6 +46,12 @@ TIME_PICKERS_OUTSIDE_FORMS=YES
 DUPLICATE_ELEMENT_ID=FIXED_WITH_PREFIX_KEY
 LATEST_CRM_PID=4167214
 LATEST_BACKUP=/opt/CRM_Streamlit/backups/hydro_schedule_button_key_20261116_220138
+UNIFIED_SAVE_BUTTONS=Сохранить данные УК; Сохранить данные контакта
+UI_TO_REPOSITORY_SAVE_TEST=PASS_WITH_FAKE_REPOSITORY
+LATEST_SAVE_BUTTON_COMMIT=3563a16cd03d090448555c8d2c2437bd83b97d1b
+SAVE_BUTTON_DEPLOY_PID=2929350
+SAVE_BUTTON_BACKUP=/opt/CRM_Streamlit/backups/hydro_save_data_button_20261124_180528
+PRODUCTION_DB_MUTATED=NO
 ```
 
 ## Production files
