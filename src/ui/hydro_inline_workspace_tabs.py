@@ -107,23 +107,6 @@ def _render_contact_form(repo: Any, company: Mapping[str, Any], contact: Mapping
         phone_rows = _contact_phones(contact)
         comment = st.text_area("Заметка о контакте", value=str(contact.get("comment") or ""),
                                key=f"hydro_contact_comment_{contact_id}")
-        if st.button("Сохранить контакт", key=f"hydro_contact_save_{contact_id}"):
-            try:
-                ok = repo.update_contact(contact_id, {
-                    "company_id": cid, "full_name": full_name, "role": role,
-                    "email": email, "is_primary": primary, "comment": comment,
-                    "phone": (phone_rows[0].get("phone") if phone_rows else contact.get("phone")),
-                    "phone_ext": (phone_rows[0].get("extension") if phone_rows else contact.get("phone_ext")),
-                    "reception_type": contact.get("reception_type"),
-                    "reception_schedule": contact.get("reception_schedule"),
-                    "reception_note": contact.get("reception_note"),
-                })
-            except Exception as exc:
-                st.error(f"Контакт не сохранён: проверьте применение миграции полей приёма и телефонов ({type(exc).__name__}).")
-                return
-            if ok:
-                st.rerun()
-            st.error("Не удалось сохранить контакт.")
         for idx, number in enumerate(phone_rows, start=1):
             extension = f" доб. {number.get('extension')}" if number.get("extension") else ""
             st.caption(f"Телефон {idx}: {number.get('phone') or '—'}{extension} · {number.get('label') or number.get('phone_type') or ''}")
@@ -139,30 +122,30 @@ def _render_contact_form(repo: Any, company: Mapping[str, Any], contact: Mapping
         )
         if shortcut_applied:
             return
-        if st.button("Сохранить график приёма", key=f"hydro_contact_save_reception_{contact_id}"):
+        if st.button("Сохранить данные контакта", key=f"hydro_contact_save_data_{contact_id}"):
             if schedule_error:
                 st.error(schedule_error)
                 return
             try:
                 ok = repo.update_contact(contact_id, {
                     "company_id": cid,
-                    "full_name": contact.get("full_name") or "",
-                    "role": contact.get("role") or "",
+                    "full_name": full_name,
+                    "role": role,
                     "phone": contact.get("phone") or "",
                     "phone_ext": contact.get("phone_ext") or "",
-                    "email": contact.get("email") or "",
-                    "is_primary": contact.get("is_primary", False),
-                    "comment": contact.get("comment") or "",
+                    "email": email,
+                    "is_primary": primary,
+                    "comment": comment,
                     "reception_type": reception_type,
                     "reception_schedule": reception_schedule,
                     "reception_note": reception_note,
                 })
             except Exception as exc:
-                st.error(f"График не сохранён ({type(exc).__name__}).")
+                st.error(f"Данные контакта не сохранены ({type(exc).__name__}).")
                 return
             if ok:
                 st.rerun()
-            st.error("Не удалось сохранить график приёма.")
+            st.error("Не удалось сохранить данные контакта.")
 
 
 def _render_contact_add(repo: Any, company: Mapping[str, Any], contacts: list[dict[str, Any]]) -> None:
@@ -258,15 +241,6 @@ def render_contacts(repo: Any, company: Mapping[str, Any], card: Mapping[str, An
         )
         if shortcut_applied:
             return
-        if st.button("Сохранить график УК", key=f"hydro_company_save_reception_{cid}"):
-            if schedule_error:
-                st.error(schedule_error)
-            else:
-                repo.save_params(cid, {
-                    "reception_type": reception_type,
-                    "reception_schedule": reception_schedule,
-                })
-                st.rerun()
         website_value = st.text_input(
             "Сайт УК", value=website, placeholder="https://…",
             key=f"hydro_company_website_{cid}",
@@ -274,9 +248,17 @@ def render_contacts(repo: Any, company: Mapping[str, Any], card: Mapping[str, An
         phone_value = st.text_input(
             "Общий телефон", value=phone, key=f"hydro_company_phone_{cid}",
         )
-        if st.button("Сохранить сайт и телефон", key=f"hydro_company_save_fields_{cid}"):
-            repo.save_params(cid, {"website": website_value, "phone": phone_value})
-            st.rerun()
+        if st.button("Сохранить данные УК", key=f"hydro_company_save_data_{cid}"):
+            if schedule_error:
+                st.error(schedule_error)
+            else:
+                repo.save_params(cid, {
+                    "website": website_value,
+                    "phone": phone_value,
+                    "reception_type": reception_type,
+                    "reception_schedule": reception_schedule,
+                })
+                st.rerun()
     try:
         company_phones = repo.list_company_phones(cid)
     except Exception:

@@ -121,6 +121,48 @@ render_reception_schedule_editor("contact_operations", "daily", None)
     assert not app.exception
 
 
+def test_company_and_contact_save_buttons_persist_user_schedule_values():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string('''
+import streamlit as st
+from src.ui.hydro_inline_workspace_tabs import render_contacts
+
+class Repo:
+    def list_contacts(self, company_id):
+        return [{"id": 18, "full_name": "Иванов", "role": "Инженер",
+                 "phone": "+7000", "reception_type": "daily", "phones": []}]
+    def list_company_phones(self, company_id):
+        return []
+    def save_params(self, company_id, values):
+        st.session_state["saved_company"] = {"id": company_id, **values}
+        return {}
+    def update_contact(self, contact_id, values):
+        st.session_state["saved_contact"] = {"id": contact_id, **values}
+        return True
+
+render_contacts(Repo(), {"id": 7, "phone": "+7999", "reception_type": "daily"}, {})
+''').run()
+    assert not app.exception
+
+    app.checkbox(key="hydro_company_reception_7_mon_enabled").check().run()
+    app.time_input(key="hydro_company_reception_7_mon_from").set_value(time(8, 30)).run()
+    app.time_input(key="hydro_company_reception_7_mon_to").set_value(time(17, 0)).run()
+    app.button(key="hydro_company_save_data_7").click().run()
+    saved_company = app.session_state["saved_company"]
+    assert saved_company["reception_schedule"]["mon"] == {"from": "08:30", "to": "17:00"}
+    assert saved_company["reception_type"] == "daily"
+
+    app.checkbox(key="hydro_contact_reception_18_tue_enabled").check().run()
+    app.time_input(key="hydro_contact_reception_18_tue_from").set_value(time(10, 0)).run()
+    app.time_input(key="hydro_contact_reception_18_tue_to").set_value(time(14, 30)).run()
+    app.text_input(key="hydro_contact_reception_note_18").set_value("Запись по телефону").run()
+    app.button(key="hydro_contact_save_data_18").click().run()
+    saved_contact = app.session_state["saved_contact"]
+    assert saved_contact["reception_schedule"]["tue"] == {"from": "10:00", "to": "14:30"}
+    assert saved_contact["reception_note"] == "Запись по телефону"
+
+
 def test_shared_component_can_render_multiple_instances():
     from streamlit.testing.v1 import AppTest
 
