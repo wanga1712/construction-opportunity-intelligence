@@ -143,7 +143,7 @@ def apply_weekday_shortcut(schedule: Mapping[str, Any], start: Any, end: Any) ->
 def render_reception_schedule_editor(
     prefix: str, reception_type: str | None, reception_schedule: Any,
 ) -> tuple[str, dict[str, Any], str | None, bool]:
-    """Render shared reception type and weekly time-picker controls."""
+    """Render shared controls; changing a time picker activates its day."""
     schedule, legacy = normalize_weekly_schedule(reception_schedule)
     type_value = str(reception_type or "daily")
     if type_value not in RECEPTION_TYPE_LABELS:
@@ -166,9 +166,9 @@ def render_reception_schedule_editor(
         end_value = st.session_state.get(f"{quick_prefix}_to", time(18, 0))
         filled = apply_weekday_shortcut({}, start_value, end_value)
         for key, _, _ in DAYS[:5]:
-            st.session_state[f"{prefix}_{key}_enabled"] = True
-            st.session_state[f"{prefix}_{key}_from"] = time.fromisoformat(filled[key]["from"])
-            st.session_state[f"{prefix}_{key}_to"] = time.fromisoformat(filled[key]["to"])
+            st.session_state[f"{prefix}_{key}_enabled_v2"] = True
+            st.session_state[f"{prefix}_{key}_from_v2"] = time.fromisoformat(filled[key]["from"])
+            st.session_state[f"{prefix}_{key}_to_v2"] = time.fromisoformat(filled[key]["to"])
 
     applied = apply.button(
         "Применить Пн–Пт", key=f"{prefix}_apply_weekdays", on_click=apply_weekdays,
@@ -178,20 +178,26 @@ def render_reception_schedule_editor(
     result: dict[str, Any] = dict(schedule)
     for day_key, day_label, _ in DAYS:
         existing = schedule.get(day_key, {})
-        enabled_key = f"{prefix}_{day_key}_enabled"
+        enabled_key = f"{prefix}_{day_key}_enabled_v2"
         enabled = st.session_state.get(enabled_key, bool(existing))
         row = st.columns([1.1, 1, 0.2, 1])
         enabled = row[0].checkbox(day_label, value=enabled, key=enabled_key)
+
+        def activate_day(key: str = enabled_key) -> None:
+            st.session_state[key] = True
+
         start = row[1].time_input(
             f"Начало {day_label}", value=time.fromisoformat(existing.get("from", "09:00")),
-            key=f"{prefix}_{day_key}_from", disabled=not enabled, label_visibility="collapsed",
+            key=f"{prefix}_{day_key}_from_v2", label_visibility="collapsed",
+            on_change=activate_day,
         )
         row[2].markdown("—")
         end = row[3].time_input(
             f"Окончание {day_label}", value=time.fromisoformat(existing.get("to", "18:00")),
-            key=f"{prefix}_{day_key}_to", disabled=not enabled, label_visibility="collapsed",
+            key=f"{prefix}_{day_key}_to_v2", label_visibility="collapsed",
+            on_change=activate_day,
         )
-        if enabled:
+        if enabled or st.session_state.get(enabled_key, False):
             result[day_key] = {"from": start.strftime("%H:%M"), "to": end.strftime("%H:%M")}
         else:
             result.pop(day_key, None)

@@ -105,7 +105,8 @@ def test_time_controls_rerun_outside_forms():
     editor = (ROOT / "src/ui/reception_schedule_editor.py").read_text(encoding="utf-8")
     workspace = (ROOT / "src/ui/hydro_inline_workspace_tabs.py").read_text(encoding="utf-8")
     assert '"Применить Пн–Пт", key=f"{prefix}_apply_weekdays"' in editor
-    assert "disabled=not enabled" in editor
+    assert "disabled=not enabled" not in editor
+    assert "changing a time picker activates its day" in editor
     assert "st.form_submit_button(\"Сохранить график" not in workspace
 
 
@@ -145,17 +146,18 @@ render_contacts(Repo(), {"id": 7, "phone": "+7999", "reception_type": "daily"}, 
 ''').run()
     assert not app.exception
 
-    app.checkbox(key="hydro_company_reception_7_mon_enabled").check().run()
-    app.time_input(key="hydro_company_reception_7_mon_from").set_value(time(8, 30)).run()
-    app.time_input(key="hydro_company_reception_7_mon_to").set_value(time(17, 0)).run()
+    assert app.time_input(key="hydro_company_reception_7_mon_from_v2").value == time(9, 0)
+    app.time_input(key="hydro_company_reception_7_mon_from_v2").set_value(time(8, 30)).run()
+    assert app.checkbox(key="hydro_company_reception_7_mon_enabled_v2").value is True
+    app.time_input(key="hydro_company_reception_7_mon_to_v2").set_value(time(17, 0)).run()
     app.button(key="hydro_company_save_data_7").click().run()
     saved_company = app.session_state["saved_company"]
     assert saved_company["reception_schedule"]["mon"] == {"from": "08:30", "to": "17:00"}
     assert saved_company["reception_type"] == "daily"
 
-    app.checkbox(key="hydro_contact_reception_18_tue_enabled").check().run()
-    app.time_input(key="hydro_contact_reception_18_tue_from").set_value(time(10, 0)).run()
-    app.time_input(key="hydro_contact_reception_18_tue_to").set_value(time(14, 30)).run()
+    app.time_input(key="hydro_contact_reception_18_tue_from_v2").set_value(time(10, 0)).run()
+    assert app.checkbox(key="hydro_contact_reception_18_tue_enabled_v2").value is True
+    app.time_input(key="hydro_contact_reception_18_tue_to_v2").set_value(time(14, 30)).run()
     app.text_input(key="hydro_contact_reception_note_18").set_value("Запись по телефону").run()
     app.button(key="hydro_contact_save_data_18").click().run()
     saved_contact = app.session_state["saved_contact"]
@@ -179,7 +181,8 @@ def test_time_controls_rerun_outside_forms():
     editor = (ROOT / "src/ui/reception_schedule_editor.py").read_text(encoding="utf-8")
     workspace = (ROOT / "src/ui/hydro_inline_workspace_tabs.py").read_text(encoding="utf-8")
     assert '"Применить Пн–Пт", key=f"{prefix}_apply_weekdays"' in editor
-    assert "disabled=not enabled" in editor
+    assert "disabled=not enabled" not in editor
+    assert "changing a time picker activates its day" in editor
     assert "st.form_submit_button(\"Сохранить график" not in workspace
 
 
