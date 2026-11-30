@@ -7389,3 +7389,27 @@ separate user actions; focused persistence tests cover company schedule JSONB,
 contact create/update reception fields and notes. Thirty-eight focused Hydro
 tests pass. Deployed in commit `857f50e`; CRM health passed. Browser access
 remains unavailable.
+
+### WIP-33 automatic post-Qwen card proposal (2026-11-30)
+
+- Implemented in the existing parse-time path: source rows -> active taxonomy/local Qwen -> validated decisions linked to raw response/usage -> immutable document proposal -> procurement card proposal across all available document/category proposals. `commercial_card_normalization.py` owns replay-safe model evidence and assembly; `parse_extractors.py` calls it automatically. No new worker/pipeline and no CRM writer invoked.
+- Explicit composite product installation rows now reach Qwen as `SPECIAL_WORK_REVIEW`; the installation identity remains visible. Estimate rates/totals stay separate from product-only prices (`UNKNOWN` without evidence). Prompt v29 and validation restrict these work rows to the supported composite category.
+- Corrected INSERT argument ordering in `estimate_row_persistence.py`: technical_attributes JSON precedes the two category-update flags, matching SQL placeholders. This is a source-level correction; production persistence has not been exercised.
+- Artifacts preserve source coordinates, excerpts, all categories, actual model response and usage; an uncertain request cannot be dispatched again automatically. Multiple document revisions require reconciliation rather than silently replacing confirmed data. Coverage explicitly means available proposals, not all procurement documents.
+- Scope: proposal before CRM write. Local changes are NOT RELEASED. CRM persistence/readback, Streamlit acceptance and repeat-run production acceptance remain NOT TESTED; WIP-33 is NOT PASS. Offer evidence remains a separate block with no supplier matching.
+- Checks: narrow AST syntax check for seven changed Python modules passed; no automated tests/build/lint run. Isolated single-procurement S13 diagnostic is recorded separately when complete.
+
+Module-size deviation: existing parse_extractors.py and universal_estimate_rows.py remain over 450 lines; this P0 patch only adds the existing-stage hook and admission rule. New evidence/assembly responsibilities are isolated in commercial_card_normalization.py (under 300 lines). Broad decomposition is outside the current WIP phase.
+
+- Diagnostic finding: stopping routing does not clear GPU_QUEUE_ROUTING_DEPTH; the document arbiter continues deferral for a nonzero backlog and consumes two successive max-wait windows. First journaled attempt did not reach HTTP: `TimeoutError: document gpu arbiter timeout` (NOT_DISPATCHED established by call placement, not a missing Ollama result). Both routing units were restored. Existing historical unknown requests were not replayed.
+- A separate priority diagnostic retains the same physical GPU lock but bypasses routing-depth deferral for this authorized one-card run only; production scheduling/config/model/context/timeouts are unchanged. A preliminary diagnostic invocation used the wrong enable flag and was terminated before entering its controlled phase; any unjournaled inference outcome from it remains UNKNOWN and is not replayed. The corrected diagnostic uses ESTIMATE_ROW_AI_NORMALIZATION=0 during rule-only selection and =1 only for the eight selected candidate rows.
+
+
+### WIP-33 diagnostic completion: proposal only (2026-11-30)
+
+- Prompt v30 replaces v29 for the composite scope. Ollama journal proved truncation of the old 9922-token prompt to 2050 tokens; new input usage was 967-1130 tokens. Model/context/timeouts unchanged.
+- One-document coverage: 499 source rows, 171 commercial rows, eight selected rows actually processed by local qwen2.5:7b, five category decisions accepted, three unresolved. This is not all procurement normalization.
+- Fixed trace lookup after row mutation; rejected unsupported LOS-to-frp_gratings decisions. Saved raw responses were revalidated against the full active CRM taxonomy without repeat inference.
+- Local AST parsing passed for 11 changed Python files; no automated tests/build/lint. Latest source guard also covers contradictory NEW_CATEGORY_CANDIDATE responses carrying an existing pair; runtime exercise of that branch remains NOT TESTED.
+- Details, actual usage and eight-row commercial proposal: docs/reports/WIP33_AUTO_CARD_148931_20261130.md. Evidence: data/commercial_card_evidence/148931/ (Git-ignored).
+- NOT RELEASED; no CRM persistence/readback or Streamlit screenshot. WIP remains PARTIAL, not PASS. Automatic offer ingestion and revision reconciliation remain incomplete; protected release/persistence must use the existing Approval Gate.

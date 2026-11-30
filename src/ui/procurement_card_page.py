@@ -497,7 +497,7 @@ def _render_dossier(d: Dict[str, Any], db: Any = None) -> None:
         _doc_title = "Документы (%d из %d)" % (len(_doc_groups), len(d.get("documents") or []))
     _titles = ["Обзор", _doc_title]
     if commercial_offers:
-        _titles.append(f"Коммерческие предложения ({len(commercial_offers)})")
+        _titles.append(f"Информация из КП ({len(commercial_offers)})")
     _direct_specs = []
     if _is_direct_track:
         _titles += _direct_tab_titles(_direct_state)
@@ -701,13 +701,13 @@ def _render_dossier(d: Dict[str, Any], db: Any = None) -> None:
     if tab_commercial_offers is not None:
         with tab_commercial_offers:
             st.markdown(
-                '<div class="pc-sect">Коммерческие предложения и рыночные ставки</div>'
+                '<div class="pc-sect">Информация из КП</div>'
                 '<div class="pc-muted">КП не суммируются с объёмом сметы. '
                 'Номер строки предложения не считается количеством закупки.</div>',
                 unsafe_allow_html=True,
             )
             st.markdown(_table_html(
-                ["Категория", "Материал", "Поставщик", "ИНН", "Ед.",
+                ["Категория", "Материал", "Автор КП", "ИНН", "Ед.",
                  "Цена до наценки", "Наценка", "Ставка по КП", "Дата", "Документ"],
                 [
                     [

@@ -27,6 +27,7 @@ class DocumentClass(str, Enum):
     PROJECT_DOCUMENTATION = "PROJECT_DOCUMENTATION"
     WORKING_DOCUMENTATION = "WORKING_DOCUMENTATION"
     MATERIAL_SPECIFICATION = "MATERIAL_SPECIFICATION"
+    COMMERCIAL_PROPOSAL = "COMMERCIAL_PROPOSAL"
     CONTRACT_PROJECT = "CONTRACT_PROJECT"
     NMCK_JUSTIFICATION = "NMCK_JUSTIFICATION"
     PARTICIPANT_REQUIREMENTS = "PARTICIPANT_REQUIREMENTS"
@@ -45,7 +46,6 @@ NON_DOCUMENT_EXTENSIONS = frozenset(
         ".p7s",
         ".gge",
         ".sign",
-        ".gsfx",
         ".cer",
         ".crt",
         ".key",
@@ -65,6 +65,17 @@ NON_DOCUMENT_EXTENSIONS = frozenset(
 
 #: Ordered rules; first match wins. (class, confidence, reason, patterns)
 RULES: tuple[tuple[DocumentClass, float, str, tuple[str, ...]], ...] = (
+    (
+        DocumentClass.COMMERCIAL_PROPOSAL,
+        0.95,
+        "COMMERCIAL_PROPOSAL_KEYWORD",
+        (
+            r"коммерческ\w*[\s_]+предложен",
+            r"предложен\w*[\s_]+(?:оферт|цена)",
+            r"(?:письмо|форма)\w*[\s_]+(?:оферт|коммерческ\w*)",
+            r"(?:оферта|коммерческ\w*)[\s_]+(?:включая|с)[\s_]+нмц",
+        ),
+    ),
     (
         DocumentClass.NMCK_JUSTIFICATION,
         0.95,
@@ -230,6 +241,13 @@ def classify_document_metadata(
     lower = name.lower()
     dot = lower.rfind(".")
     ext = lower[dot:] if dot > 0 else ""
+    if ext == ".gsfx":
+        return DocumentClassification(
+            DocumentClass.ESTIMATE,
+            0.99,
+            "GSFX_ESTIMATE_FORMAT",
+            is_document=True,
+        )
     if ext in NON_DOCUMENT_EXTENSIONS:
         return DocumentClassification(
             DocumentClass.OTHER, 0.99, f"NON_DOCUMENT_EXTENSION{ext}", is_document=False

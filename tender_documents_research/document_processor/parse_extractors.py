@@ -28,7 +28,7 @@ _ESTIMATE_TAXONOMY_CACHE: Any = None
 _ESTIMATE_TAXONOMY_SNAPSHOT: Any = None
 
 
-def _call_estimate_row_ai(prompt: str) -> str:
+def _call_estimate_row_ai(prompt: str, journal: Any = None) -> str:
     """Run one bounded row batch through the shared local Ollama GPU arbiter."""
     import urllib.request
     from document_processor.estimate_row_ai_normalizer import (
@@ -37,30 +37,42 @@ def _call_estimate_row_ai(prompt: str) -> str:
 
     model = os.getenv("ESTIMATE_ROW_NORMALIZER_MODEL", "qwen2.5:7b")
     url = os.getenv("OLLAMA_GENERATE_URL", "http://localhost:11434/api/generate")
-    body = json.dumps(
-        {
+    parameters = {
             "model": model,
             "prompt": prompt,
             "stream": False,
             "format": response_schema_for_prompt(prompt),
             "options": {"temperature": 0, "num_predict": 1800},
         }
-    ).encode("utf-8")
+    body = json.dumps(parameters).encode("utf-8")
     request = urllib.request.Request(
         url, data=body, headers={"Content-Type": "application/json"}
     )
     from document_processor.docs_gpu_arbiter_lock import acquire_document_gpu
 
-    with acquire_document_gpu(
-        defer_when_routing=True,
-        max_wait_sec=float(os.getenv("ESTIMATE_ROW_AI_GPU_MAX_WAIT_SEC", "120")),
-    ):
-        with urllib.request.urlopen(request, timeout=180) as response:
-            payload = json.loads(response.read())
+    def generate() -> dict:
+        with acquire_document_gpu(
+            defer_when_routing=True,
+            max_wait_sec=float(os.getenv("ESTIMATE_ROW_AI_GPU_MAX_WAIT_SEC", "120")),
+        ):
+            with urllib.request.urlopen(request, timeout=180) as response:
+                return json.loads(response.read())
+
+    if journal is not None:
+        return journal.call({
+            "url": url, **parameters,
+            "transport_timeouts_sec": {
+                "http_client": 180,
+                "gpu_arbiter": float(os.getenv("ESTIMATE_ROW_AI_GPU_MAX_WAIT_SEC", "120")),
+                "outer_caller": "UNKNOWN",
+            },
+            "context_size": "UNKNOWN",  # no explicit num_ctx override
+        }, generate)
+    payload = generate()
     return str(payload.get("response") or "")
 
 
-def _project_estimate_row_categories(rows: list[Any]) -> None:
+def _project_estimate_row_categories(rows: list[Any], journal: Any = None) -> None:
     """Resolve universal rows with the active CRM taxonomy; ambiguous stays NULL."""
     global _ESTIMATE_TAXONOMY_CACHE, _ESTIMATE_TAXONOMY_SNAPSHOT
     if not rows:
@@ -140,7 +152,7 @@ def _project_estimate_row_categories(rows: list[Any]) -> None:
         if row.row_kind == "GOODS"
         or (
             row.row_kind == "SPECIAL_WORK_REVIEW"
-            and row.special_work_family == "structural_reinforcement"
+            and row.special_work_family in {"structural_reinforcement", "composite_product_installation"}
         )
     ]
     if not eligible:
@@ -153,14 +165,23 @@ def _project_estimate_row_categories(rows: list[Any]) -> None:
 
         model = os.getenv("ESTIMATE_ROW_NORMALIZER_MODEL", "qwen2.5:7b")
         candidates = [row for _, row in eligible]
+        batch_size = int(os.getenv("ESTIMATE_ROW_AI_BATCH_SIZE", "1"))
+        # Capture request identity before decisions mutate category hypotheses.
+        from document_processor.estimate_row_ai_prompt import build_prompt
+        request_prompts = [
+            build_prompt(candidates[start:start + batch_size],
+                         _ESTIMATE_TAXONOMY_SNAPSHOT, 0,
+                         procurement_contexts=procurement_contexts)
+            for start in range(0, len(candidates), batch_size)
+        ]
         decisions = adjudicate_rows(
             candidates,
             _ESTIMATE_TAXONOMY_SNAPSHOT,
-            ai_caller=_call_estimate_row_ai,
+            ai_caller=lambda prompt: _call_estimate_row_ai(prompt, journal),
             model_name=model,
             # Small local models showed cross-row evidence leakage in 4-row
             # canaries. Keep row identity reliable unless explicitly overridden.
-            batch_size=int(os.getenv("ESTIMATE_ROW_AI_BATCH_SIZE", "1")),
+            batch_size=batch_size,
             procurement_contexts=procurement_contexts,
         )
         terms_payload = [
@@ -194,6 +215,12 @@ def _project_estimate_row_categories(rows: list[Any]) -> None:
                 "prompt_version": PROMPT_VERSION,
                 "taxonomy_snapshot_hash": taxonomy_hash,
             }
+            if journal is not None:
+                prompt = request_prompts[candidate_index // batch_size]
+                trace = journal.references.get(prompt)
+                if trace:
+                    row.category_decision["qwen_trace_id"] = trace["trace_id"]
+                    row.category_decision["model_name"] = trace.get("model") or "UNKNOWN"
     except Exception as exc:  # noqa: BLE001
         logger.warning("estimate-row AI normalization unavailable: %s", exc)
 
@@ -575,7 +602,7 @@ def extract_and_persist(
     track: Optional[str] = None,
     document_class: Optional[str] = None,
     allowed_categories: Optional[set] = None,
-) -> Dict[str, int]:
+) -> Dict[str, Any]:
     """Best-effort parse-time extraction; never raises.
 
     Estimate-like rows use one universal extractor and the active CRM taxonomy.
@@ -650,15 +677,41 @@ def extract_and_persist(
                         str(getattr(row, "row_kind", "")).upper() == "GOODS"
                         for row in estimate_rows
                     )
+                    journal = None
                     try:
-                        _project_estimate_row_categories(estimate_rows)
-                        universal_normalized = True
+                        if estimate_rows:
+                            from document_processor.commercial_card_normalization import EvidenceJournal
+
+                            journal = EvidenceJournal(estimate_rows)
+                        _project_estimate_row_categories(estimate_rows, journal)
+                        eligible_rows = [
+                            row for row in estimate_rows
+                            if row.row_kind == "GOODS" or (
+                                row.row_kind == "SPECIAL_WORK_REVIEW"
+                                and row.special_work_family in {
+                                    "structural_reinforcement", "composite_product_installation"
+                                }
+                            )
+                        ]
+                        universal_normalized = bool(eligible_rows) and all(
+                            (row.category_decision or {}).get("decision_code") == "AI_EXISTING_CATEGORY"
+                            and (row.category_decision or {}).get("qwen_trace_id")
+                            for row in eligible_rows
+                        )
                     except Exception as exc:  # noqa: BLE001
                         logger.warning(
                             "estimate-row taxonomy projection failed for %s: %s",
                             name,
                             exc,
                         )
+                    if journal is not None:
+                        try:
+                            proposal_path = journal.save_proposal(estimate_rows)
+                            result["commercial_proposal_path"] = str(proposal_path)
+                            result["commercial_card_path"] = str(journal.save_card())
+                        except Exception as exc:  # preserve estimate persistence on artifact failure
+                            result["commercial_proposal_error"] = f"{type(exc).__name__}: {exc}"
+                            logger.warning("commercial proposal failed for %s: %s", name, exc)
                     result["estimate_rows"] = persist_estimate_rows(
                         conn, estimate_rows
                     )

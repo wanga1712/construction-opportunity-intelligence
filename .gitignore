@@ -23,6 +23,7 @@ tmp_*
 
 # Generated local audit/shadow datasets
 data/ai_shadow/
+data/commercial_card_evidence/
 data/legacy_okpd_audit_stderr.txt
 data/pre_research_scope_*.jsonl
 
