@@ -63,6 +63,9 @@ def _s7_dsn() -> Dict[str, Any]:
         "user": os.environ["TENDER_MONITOR_DB_USER"].strip(),
         "password": os.environ["TENDER_MONITOR_DB_PASSWORD"],
         "connect_timeout": int(os.getenv("S7_LINK_CONNECT_TIMEOUT", "8")),
+        # Enforce a genuinely read-only connection at the server level: any
+        # accidental write inside a transaction is rejected by PostgreSQL.
+        "options": "-c default_transaction_read_only=on",
     }
 
 

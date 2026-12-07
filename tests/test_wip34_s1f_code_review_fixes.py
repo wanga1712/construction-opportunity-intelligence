@@ -93,8 +93,8 @@ class FakeCrm:
                 if str(r.get("source_table") or "") == st and int(r.get("source_id") or -1) == sid:
                     return [dict(r)]
             return []
-        if s.startswith("SELECT id, source_table, source_id"):
-            return self._claim(params)
+        if s.startswith("UPDATE crm_v3_review_candidates SET claimed_by"):
+            return self._claim_update(params)
         if s.startswith("SELECT id FROM crm_v3_review_candidates WHERE"):
             st = str(params.get("st") or "")
             sid = int(params.get("sid") or -1)
@@ -102,6 +102,14 @@ class FakeCrm:
                 if str(c.get("source_table") or "") == st and int(c.get("source_id") or -1) == sid:
                     return [{"id": c["id"]}]
             return []
+        if s.startswith("SELECT count(*) AS n FROM crm_v3_review_candidates") \
+                and "claimed_until" in s:
+            n = len([
+                c for c in self.candidates
+                if c.get("claimed_until") is not None
+                and c.get("claimed_until") <= (params.get("now") if params else None)
+            ])
+            return [{"n": n}]
         if s.startswith("SELECT count(*) AS n FROM crm_v3_review_candidates"):
             n = len([c for c in self.candidates if c.get("gate_status") in ("REVIEW", "WAITING")])
             return [{"n": n}]
@@ -109,13 +117,17 @@ class FakeCrm:
             return []
         raise NotImplementedError("fake query: " + sql[:120])
 
-    def _claim(self, params: Any) -> List[Dict[str, Any]]:
+    def _claim_update(self, params: Any) -> List[Dict[str, Any]]:
+        """Emulate the atomic lease-claim ``UPDATE ... WHERE id IN (...) RETURNING``."""
         now = params.get("now")
         limit = int(params.get("limit") or 0)
+        lease_seconds = int(params.get("lease_seconds") or 0)
+        worker = str(params.get("worker") or "default-worker")
         due = [
             c for c in self.candidates
             if c.get("gate_status") in ("REVIEW", "WAITING")
             and (c.get("next_check_at") is None or c.get("next_check_at") <= now)
+            and (c.get("claimed_until") is None or c.get("claimed_until") <= now)
         ]
         due.sort(key=lambda c: (
             0 if c.get("next_check_at") is None else 1,
@@ -124,6 +136,9 @@ class FakeCrm:
         ))
         out: List[Dict[str, Any]] = []
         for c in due[:limit]:
+            c["claimed_by"] = worker
+            c["claimed_at"] = now
+            c["claimed_until"] = now + timedelta(seconds=lease_seconds)
             out.append({
                 "id": c["id"],
                 "source_table": c.get("source_table"),
@@ -141,6 +156,9 @@ class FakeCrm:
                 "attempt_count": c.get("attempt_count", 0),
                 "next_check_at": c.get("next_check_at"),
                 "gate_version": c.get("gate_version"),
+                "claimed_by": c["claimed_by"],
+                "claimed_at": c["claimed_at"],
+                "claimed_until": c["claimed_until"],
             })
         return out
 
@@ -178,6 +196,25 @@ class FakeCrm:
         if s.startswith("INSERT INTO crm_v3_review_candidates"):
             self._upsert_candidate(params)
             return
+        if s.startswith("UPDATE crm_v3_review_candidates SET claimed_by = NULL") \
+                and "WHERE id = %(id)s" in s:
+            cid = int(params["id"])
+            for c in self.candidates:
+                if int(c.get("id") or -1) == cid:
+                    c["claimed_by"] = None
+                    c["claimed_at"] = None
+                    c["claimed_until"] = None
+                    return
+            raise RuntimeError("fake update: no candidate id=%s" % (cid,))
+        if s.startswith("UPDATE crm_v3_review_candidates SET claimed_by = NULL") \
+                and "claimed_until" in s:
+            now = params.get("now")
+            for c in self.candidates:
+                if c.get("claimed_until") is not None and c.get("claimed_until") <= now:
+                    c["claimed_by"] = None
+                    c["claimed_at"] = None
+                    c["claimed_until"] = None
+            return
         if s.startswith("UPDATE crm_v3_review_candidates SET"):
             cid = int(params["id"])
             for c in self.candidates:
@@ -186,7 +223,11 @@ class FakeCrm:
                     c["attempt_count"] = int(params.get("attempts", c.get("attempt_count", 0)))
                     c["last_check_at"] = params.get("now")
                     c["last_check_result"] = params.get("result")
-                    c["next_check_at"] = params.get("next_at")
+                    if "next_at" in params:
+                        c["next_check_at"] = params.get("next_at")
+                    c["claimed_by"] = None
+                    c["claimed_at"] = None
+                    c["claimed_until"] = None
                     c["updated_at"] = params.get("now")
                     return
             raise RuntimeError("fake update: no candidate id=%s" % (cid,))
@@ -239,6 +280,9 @@ class FakeCrm:
             "gate_version": params.get("gate_version"),
             "created_at": now,
             "updated_at": now,
+            "claimed_by": None,
+            "claimed_at": None,
+            "claimed_until": None,
         })
         self._next_cand += 1
 
@@ -264,6 +308,9 @@ class FakeCrm:
             "gate_version": "COMMERCIAL_PREADMISSION_GATE_V1",
             "created_at": now,
             "updated_at": now,
+            "claimed_by": None,
+            "claimed_at": None,
+            "claimed_until": None,
         }
         self.candidates.append(c)
         self._next_cand += 1
@@ -669,3 +716,88 @@ def test_no_hardcoded_s7_password_in_source():
     body = inspect.getsource(dl._s7_dsn)
     assert "os.getenv(\"DB_\"" not in body
     assert "os.environ[\"TENDER_MONITOR_DB_DATABASE\"]" in body
+
+# --------------------------------------------------------------------------
+# R2 - atomic lease-claim / release regression tests
+# --------------------------------------------------------------------------
+
+def test_claim_stamps_lease_and_excludes_active_lease():
+    """claim_review_batch stamps claimed_until; a second claim within the
+    lease does not return the same candidate (no double-claim)."""
+    fake = FakeCrm()
+    now = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
+    c = fake.add_candidate("reestr_contract_44_fz", 41, now=now)
+    first = store.claim_review_batch(fake, now=now, limit=10, lease_seconds=600, worker_id="w1")
+    assert [r["id"] for r in first] == [c["id"]]
+    assert first[0]["claimed_by"] == "w1"
+    assert first[0]["claimed_at"] == now
+    assert first[0]["claimed_until"] == now + timedelta(seconds=600)
+    # lease is active -> nothing else claims the same candidate
+    again = store.claim_review_batch(fake, now=now + timedelta(seconds=300), limit=10, lease_seconds=600, worker_id="w2")
+    assert again == []
+    # underlying row still records the lease
+    assert fake.candidates[0]["claimed_by"] == "w1"
+
+
+def test_lease_expiry_allows_reclaim():
+    """After the lease expires the candidate becomes claimable again."""
+    fake = FakeCrm()
+    now = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
+    c = fake.add_candidate("reestr_contract_44_fz", 42, now=now)
+    store.claim_review_batch(fake, now=now, limit=10, lease_seconds=600, worker_id="w1")
+    expired = now + timedelta(seconds=601)
+    again = store.claim_review_batch(fake, now=expired, limit=10, lease_seconds=600, worker_id="w2")
+    assert [r["id"] for r in again] == [c["id"]]
+    assert again[0]["claimed_by"] == "w2"
+    assert fake.candidates[0]["claimed_until"] == expired + timedelta(seconds=600)
+
+
+def test_release_review_candidate_clears_lease():
+    """release_review_candidate (in the writer's finally block) clears the
+    lease so backoff scheduling, not a crashed lease, gates the retry."""
+    fake = FakeCrm()
+    now = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
+    c = fake.add_candidate("reestr_contract_44_fz", 43, now=now)
+    store.claim_review_batch(fake, now=now, limit=10, lease_seconds=600, worker_id="w1")
+    store.release_review_candidate(fake, c["id"])
+    assert fake.candidates[0]["claimed_by"] is None
+    assert fake.candidates[0]["claimed_at"] is None
+    assert fake.candidates[0]["claimed_until"] is None
+    # claimable again immediately (scheduling backoff is enforced separately)
+    again = store.claim_review_batch(fake, now=now, limit=10, lease_seconds=600, worker_id="w2")
+    assert [r["id"] for r in again] == [c["id"]]
+
+
+def test_clear_stale_review_leases_only_expired():
+    """clear_stale_review_leases clears expired leases without touching live ones."""
+    fake = FakeCrm()
+    now = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
+    live = fake.add_candidate("reestr_contract_44_fz", 44, now=now)
+    stale = fake.add_candidate("reestr_contract_44_fz", 45, now=now)
+    store.claim_review_batch(fake, now=now, limit=10, lease_seconds=600, worker_id="w1")
+    # expire only the second candidate's lease
+    fake.candidates[1]["claimed_until"] = now - timedelta(seconds=1)
+    cleared = store.clear_stale_review_leases(fake, now=now)
+    assert cleared == 1
+    assert fake.candidates[0]["claimed_by"] == "w1"   # live lease untouched
+    assert fake.candidates[0]["claimed_until"] == now + timedelta(seconds=600)
+    assert fake.candidates[1]["claimed_by"] is None
+    assert fake.candidates[1]["claimed_until"] is None
+
+
+def test_record_and_promote_clear_lease():
+    """After a re-check finishes, record_review_check / promote_review_candidate
+    clear the lease so the candidate can be re-claimed for the next cycle."""
+    fake = FakeCrm()
+    now = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
+    c = fake.add_candidate("reestr_contract_44_fz", 46, now=now)
+    store.claim_review_batch(fake, now=now, limit=10, lease_seconds=600, worker_id="w1")
+    store.record_review_check(fake, c["id"], result="REVIEW", attempt_count=0, now=now)
+    assert fake.candidates[0]["claimed_by"] is None
+    assert fake.candidates[0]["claimed_at"] is None
+    assert fake.candidates[0]["claimed_until"] is None
+    store.claim_review_batch(fake, now=now, limit=10, lease_seconds=600, worker_id="w1")
+    store.promote_review_candidate(fake, c["id"], procurement_id=999, now=now)
+    assert fake.candidates[0]["gate_status"] == "PROMOTED"
+    assert fake.candidates[0]["claimed_by"] is None
+    assert fake.candidates[0]["claimed_until"] is None

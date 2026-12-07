@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS crm_v3_review_candidates (
     lifecycle_mode TEXT,
     attempt_count INTEGER NOT NULL DEFAULT 0,
     next_check_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    claimed_by TEXT,
+    claimed_at TIMESTAMPTZ,
+    claimed_until TIMESTAMPTZ,
     last_check_at TIMESTAMPTZ,
     last_check_result TEXT,
     gate_version TEXT NOT NULL,
@@ -37,7 +40,7 @@ CREATE TABLE IF NOT EXISTS crm_v3_review_candidates (
 );
 
 CREATE INDEX IF NOT EXISTS ix_crm_v3_review_candidates_claim
-ON crm_v3_review_candidates (gate_status, next_check_at, attempt_count, id)
+ON crm_v3_review_candidates (gate_status, next_check_at, claimed_until, attempt_count, id)
 WHERE gate_status IN ('REVIEW','WAITING');
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON crm_v3_review_candidates TO crm_app;

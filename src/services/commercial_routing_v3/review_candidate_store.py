@@ -36,52 +36,8 @@ REVIEW_BACKOFF_STEP = timedelta(minutes=15)
 REVIEW_MAX_BACKOFF = timedelta(hours=6)
 DEFAULT_BATCH_LIMIT = 50
 
-_ENSURE_SQL = """
-CREATE TABLE IF NOT EXISTS crm_v3_review_candidates (
-    id BIGSERIAL PRIMARY KEY,
-    source_table TEXT NOT NULL,
-    source_id BIGINT NOT NULL,
-    contract_number TEXT,
-    source_updated_at TIMESTAMPTZ,
-    gate_status TEXT NOT NULL DEFAULT 'REVIEW',
-    gate_reason TEXT NOT NULL,
-    recheck_eligible BOOLEAN NOT NULL DEFAULT TRUE,
-    evidence_meta JSONB NOT NULL DEFAULT '{}'::jsonb,
-    admission_state TEXT,
-    admission_reason TEXT,
-    scope_type TEXT,
-    lifecycle_mode TEXT,
-    attempt_count INTEGER NOT NULL DEFAULT 0,
-    next_check_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    last_check_at TIMESTAMPTZ,
-    last_check_result TEXT,
-    gate_version TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    CONSTRAINT crm_v3_review_candidates_status_ck
-      CHECK (gate_status IN ('REVIEW','WAITING','REJECTED','PROMOTED')),
-    CONSTRAINT crm_v3_review_candidates_attempts_ck
-      CHECK (attempt_count >= 0),
-    UNIQUE (source_table, source_id)
-);
-CREATE INDEX IF NOT EXISTS ix_crm_v3_review_candidates_claim
-ON crm_v3_review_candidates (gate_status, next_check_at, attempt_count, id)
-WHERE gate_status IN ('REVIEW','WAITING');
-"""
-
-
 class ReviewCandidateStoreError(RuntimeError):
     """Raised when the REVIEW-candidate store is not usable."""
-
-
-def ensure_review_candidate_table(crm_db: Any) -> None:
-    """Idempotently create the compact REVIEW-candidate table on the CRM DB."""
-    try:
-        crm_db.execute_update(_ENSURE_SQL)
-    except Exception as exc:  # noqa: BLE001
-        raise ReviewCandidateStoreError(
-            "Review candidate table unavailable: %s" % (exc,)
-        ) from exc
 
 
 def _as_json(meta: Optional[Dict[str, Any]]) -> str:
@@ -132,6 +88,9 @@ def persist_review_candidate(
             contract_number = EXCLUDED.contract_number,
             source_updated_at = EXCLUDED.source_updated_at,
             next_check_at = LEAST(next_check_at, NOW()),
+            claimed_by = NULL,
+            claimed_at = NULL,
+            claimed_until = NULL,
             updated_at = NOW()
         """,
         {
@@ -174,27 +133,48 @@ def claim_review_batch(
     *,
     now: Optional[datetime] = None,
     limit: int = DEFAULT_BATCH_LIMIT,
+    lease_seconds: int = 600,
+    worker_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Claim a bounded, starvation-avoiding batch of re-checkable candidates.
 
     The selection is independent of the S7 source watermark: only persisted
-    REVIEW/WAITING candidates whose backoff has elapsed are returned.
+    REVIEW/WAITING candidates whose backoff has elapsed are returned.  The
+    claim is atomic: a single ``UPDATE ... WHERE id IN (...) RETURNING`` takes
+    row locks and stamps ``claimed_by/claimed_at/claimed_until`` so concurrent
+    workers cannot double-claim the same candidate.  A lease that is not
+    released (e.g. a crashed worker) naturally expires after ``lease_seconds``
+    and becomes claimable again.
     """
     limit = max(1, min(int(limit), 500))
     now = now or datetime.now(timezone.utc)
+    worker = str(worker_id or "default-worker")
     rows = crm_db.execute_query(
         """
-        SELECT id, source_table, source_id, contract_number, source_updated_at,
-               gate_status, gate_reason, recheck_eligible, evidence_meta,
-               admission_state, admission_reason, scope_type, lifecycle_mode,
-               attempt_count, next_check_at, gate_version
-        FROM crm_v3_review_candidates
-        WHERE gate_status IN ('REVIEW','WAITING')
-          AND (next_check_at IS NULL OR next_check_at <= %(now)s)
-        ORDER BY next_check_at ASC NULLS FIRST, attempt_count ASC, id ASC
-        LIMIT %(limit)s
+        UPDATE crm_v3_review_candidates SET
+            claimed_by = %(worker)s,
+            claimed_at = %(now)s,
+            claimed_until = %(now)s + (%(lease_seconds)s * interval '1 second')
+        WHERE id IN (
+            SELECT id FROM crm_v3_review_candidates
+            WHERE gate_status IN ('REVIEW','WAITING')
+              AND (next_check_at IS NULL OR next_check_at <= %(now)s)
+              AND (claimed_until IS NULL OR claimed_until <= %(now)s)
+            ORDER BY next_check_at ASC NULLS FIRST, attempt_count ASC, id ASC
+            LIMIT %(limit)s
+        )
+        RETURNING id, source_table, source_id, contract_number, source_updated_at,
+                  gate_status, gate_reason, recheck_eligible, evidence_meta,
+                  admission_state, admission_reason, scope_type, lifecycle_mode,
+                  attempt_count, next_check_at, gate_version, claimed_by,
+                  claimed_at, claimed_until
         """,
-        {"now": now, "limit": limit},
+        {
+            "worker": worker,
+            "now": now,
+            "lease_seconds": int(lease_seconds),
+            "limit": limit,
+        },
     ) or []
     out: List[Dict[str, Any]] = []
     for r in rows:
@@ -207,6 +187,7 @@ def claim_review_batch(
                 "recheck_eligible", "evidence_meta", "admission_state",
                 "admission_reason", "scope_type", "lifecycle_mode",
                 "attempt_count", "next_check_at", "gate_version",
+                "claimed_by", "claimed_at", "claimed_until",
             )
             out.append(dict(zip(keys, r)))
     return out
@@ -250,6 +231,9 @@ def record_review_check(
             last_check_at = %(now)s,
             last_check_result = %(result)s,
             next_check_at = %(next_at)s,
+            claimed_by = NULL,
+            claimed_at = NULL,
+            claimed_until = NULL,
             updated_at = %(now)s
         WHERE id = %(id)s
         """,
@@ -273,6 +257,9 @@ def promote_review_candidate(crm_db: Any, candidate_id: int, procurement_id: int
             gate_status = 'PROMOTED',
             last_check_result = %(result)s,
             last_check_at = %(now)s,
+            claimed_by = NULL,
+            claimed_at = NULL,
+            claimed_until = NULL,
             updated_at = %(now)s
         WHERE id = %(id)s
         """,
@@ -295,3 +282,37 @@ def drop_review_candidate(crm_db: Any, candidate_id: int) -> None:
         "DELETE FROM crm_v3_review_candidates WHERE id = %(id)s",
         {"id": int(candidate_id)},
     )
+
+
+def release_review_candidate(crm_db: Any, candidate_id: int) -> None:
+    """Release the claim lease without changing scheduling (used after a failed
+    re-check so the candidate is retried once backoff allows it)."""
+    crm_db.execute_update(
+        "UPDATE crm_v3_review_candidates SET "
+        "claimed_by = NULL, claimed_at = NULL, claimed_until = NULL "
+        "WHERE id = %(id)s",
+        {"id": int(candidate_id)},
+    )
+
+
+def clear_stale_review_leases(crm_db: Any, now: Optional[datetime] = None) -> int:
+    """Clear expired leases left by crashed workers (defensive; the claim query
+    already ignores expired leases).  Returns the number of expired leases."""
+    now = now or datetime.now(timezone.utc)
+    rows = crm_db.execute_query(
+        "SELECT count(*) AS n FROM crm_v3_review_candidates "
+        "WHERE claimed_until IS NOT NULL AND claimed_until <= %(now)s",
+        {"now": now},
+    ) or []
+    if rows:
+        n = rows[0]
+        count = int(n["n"] if isinstance(n, dict) else n[0])
+        if count:
+            crm_db.execute_update(
+                "UPDATE crm_v3_review_candidates SET "
+                "claimed_by = NULL, claimed_at = NULL, claimed_until = NULL "
+                "WHERE claimed_until IS NOT NULL AND claimed_until <= %(now)s",
+                {"now": now},
+            )
+        return count
+    return 0
