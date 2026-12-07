@@ -163,6 +163,7 @@ def claim_review_batch(
               AND (claimed_until IS NULL OR claimed_until <= %(now)s)
             ORDER BY next_check_at ASC NULLS FIRST, attempt_count ASC, id ASC
             LIMIT %(limit)s
+            FOR UPDATE SKIP LOCKED
         )
         RETURNING id, source_table, source_id, contract_number, source_updated_at,
                   gate_status, gate_reason, recheck_eligible, evidence_meta,
