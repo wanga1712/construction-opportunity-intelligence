@@ -29,13 +29,39 @@ ZERO_LINK_ROOT_CAUSE = (
 )
 
 
+_REQUIRED_S7_ENV = (
+    "TENDER_MONITOR_DB_HOST",
+    "TENDER_MONITOR_DB_PORT",
+    "TENDER_MONITOR_DB_DATABASE",
+    "TENDER_MONITOR_DB_USER",
+    "TENDER_MONITOR_DB_PASSWORD",
+)
+
+
 def _s7_dsn() -> Dict[str, Any]:
+    # Read-only S7 source routing. Never fall back to the legacy/ambiguous
+    # shared DB_* variables or to a hardcoded credential; the S7 monitor
+    # source is configured explicitly via the dedicated TENDER_MONITOR_DB_*
+    # variables and fails closed when they are absent.
+    missing = [k for k in _REQUIRED_S7_ENV if not str(os.getenv(k) or "").strip()]
+    if missing:
+        raise RuntimeError(
+            "Missing explicit read-only S7 source configuration: "
+            + ", ".join(missing)
+            + ". Set TENDER_MONITOR_DB_*; no shared DB_* fallback is allowed."
+        )
+    dbname = os.environ["TENDER_MONITOR_DB_DATABASE"].strip()
+    if dbname != "tender_monitor":
+        raise RuntimeError(
+            f"Explicit S7 source must target the canonical tender_monitor "
+            f"database, got {dbname!r}."
+        )
     return {
-        "host": os.getenv("DB_HOST") or os.getenv("TENDER_DB_HOST") or os.getenv("TENDER_MONITOR_DB_HOST") or "10.8.0.7",
-        "port": int(os.getenv("DB_PORT") or os.getenv("TENDER_DB_PORT") or os.getenv("TENDER_MONITOR_DB_PORT") or 5432),
-        "dbname": os.getenv("DB_NAME") or os.getenv("TENDER_DB_DATABASE") or os.getenv("TENDER_MONITOR_DB_DATABASE") or "tender_monitor",
-        "user": os.getenv("DB_USER") or os.getenv("TENDER_DB_USER") or os.getenv("TENDER_MONITOR_DB_USER") or "postgres",
-        "password": os.getenv("DB_PASSWORD") or os.getenv("TENDER_DB_PASSWORD") or os.getenv("TENDER_MONITOR_DB_PASSWORD") or "oTIg3EqK85pux8SfZTuCbS-bEcObXiGfV3P2hU2m5uJ_pYMbRtRmP8jnMA-hvyhR",
+        "host": os.environ["TENDER_MONITOR_DB_HOST"].strip(),
+        "port": int(os.environ["TENDER_MONITOR_DB_PORT"].strip()),
+        "dbname": dbname,
+        "user": os.environ["TENDER_MONITOR_DB_USER"].strip(),
+        "password": os.environ["TENDER_MONITOR_DB_PASSWORD"],
         "connect_timeout": int(os.getenv("S7_LINK_CONNECT_TIMEOUT", "8")),
     }
 

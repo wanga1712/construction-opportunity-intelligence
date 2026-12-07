@@ -1,4 +1,4 @@
-"""Production V3 projection writer: S7 READ → S13 crm_procurements UPSERT.
+﻿"""Production V3 projection writer: S7 READ в†’ S13 crm_procurements UPSERT.
 
 Replaces legacy sync_all_processed as the production admission path.
 Does not run AI routing or opportunity generation.
@@ -66,6 +66,15 @@ from src.services.commercial_routing_v3.okpd_priors import (
 from src.services.commercial_routing_v3.document_links import (
     resolve_document_links,
 )
+from src.services.commercial_routing_v3.review_candidate_store import (
+    DEFAULT_BATCH_LIMIT as REVIEW_CANDIDATE_BATCH_LIMIT,
+    claim_review_batch,
+    count_active_review_candidates,
+    ensure_review_candidate_table,
+    persist_review_candidate,
+    promote_review_candidate,
+    record_review_check,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -87,7 +96,7 @@ assert LEGACY_COMMERCIAL_FILTER_BEFORE_V3 is False
 assert FULL_AWARDED_HISTORY_IMPORTED is False
 assert PROJECTED_ROW_ACTIVE_LEAD is False
 
-# Canonical S7 OKPD truth: okpd_id → collection_codes_okpd.sub_code (+ name).
+# Canonical S7 OKPD truth: okpd_id в†’ collection_codes_okpd.sub_code (+ name).
 # NOT main_code. V3 projection must never drop these fields.
 _OKPD_SELECT = """
                     c.okpd_id AS source_okpd_id,
@@ -147,6 +156,10 @@ class ProjectionSyncResult:
     to_insert: int = 0
     to_update: int = 0
     to_reconcile: int = 0
+    to_unchanged: int = 0
+    review_candidates_persisted: int = 0
+    review_candidates_rechecked: int = 0
+    review_candidates_promoted: int = 0
     to_preserve_legacy: int = 0
     inserted: int = 0
     updated: int = 0
@@ -201,6 +214,10 @@ class ProjectionSyncResult:
             "to_insert": self.to_insert,
             "to_update": self.to_update,
             "to_reconcile": self.to_reconcile,
+            "to_unchanged": self.to_unchanged,
+            "review_candidates_persisted": self.review_candidates_persisted,
+            "review_candidates_rechecked": self.review_candidates_rechecked,
+            "review_candidates_promoted": self.review_candidates_promoted,
             "to_preserve_legacy": self.to_preserve_legacy,
             "inserted": self.inserted,
             "updated": self.updated,
@@ -387,9 +404,9 @@ def _crm_scalar(crm_db, sql: str, params: Optional[dict] = None) -> int:
 
 
 def _crm_stage_for(source_table: str, end_date: Any, stage: Optional[SourceStage] = None) -> Tuple[str, str]:
-    """ONE canonical temporal lifecycle → crm_stage/award_status."""
+    """ONE canonical temporal lifecycle в†’ crm_stage/award_status."""
     table = str(source_table or "")
-    # Physical awarded/commission still win via normalizer; end_date drives open→waiting.
+    # Physical awarded/commission still win via normalizer; end_date drives openв†’waiting.
     if stage == SourceStage.AWARDED or "awarded" in table.lower():
         seed_stage, seed_status = "razygranye", "awarded"
     elif stage == SourceStage.WAITING_SOURCE_OUTCOME or "commission" in table.lower():
@@ -527,7 +544,9 @@ def _build_crm_index(crm_db) -> Dict[str, Any]:
     """In-memory lifecycle index to avoid N+1 lookups."""
     rows = crm_db.execute_query(
         "SELECT p.id, p.source_table, p.source_id, p.contract_number, p.crm_stage, "
-        "p.award_status, p.source_status, p.end_date, p.delivery_end_date, "
+        "p.award_status, p.source_status, p.start_date, p.end_date, p.delivery_end_date, "
+        "p.initial_price, p.auction_name, p.okpd_code, p.okpd_name, "
+        "p.customer, p.source_customer_id, "
         "p.contract_signed_at, p.execution_end_at, p.deadline_trust, "
         "p.source_awarded_table, p.source_awarded_id, p.ai_assessment_status, "
         "a.source_lifecycle, a.procurement_scope_type, a.admission_state, "
@@ -783,6 +802,137 @@ def _pull_source_rows(
     return out, result
 
 
+def _fetch_source_row_by_identity(
+    tender_db, source_table: str, source_id: int
+) -> Optional[Dict[str, Any]]:
+    """Read a single S7 row by identity (independent of the source watermark).
+
+    WIP-34.S1-F defect-3: persisted REVIEW candidates must be re-checked even
+    when their ``source_updated_at`` did not change and the incremental pull
+    skipped them.  This targeted read-only lookup restores the exact row shape
+    produced by ``_pull_source_rows`` so the gate can be re-run on fresh
+    document-link / OKPD-prior evidence.  It intentionally mirrors the
+    per-stage column set of ``_pull_source_rows`` (contractor columns only for
+    AWARDED tables; terminal tables may lack ``updated_at``/``created_at``).
+    """
+    table = str(source_table or "")
+    cust_col = "customer"
+    for pull_table, pull_cust, _stage in _SOURCE_PULLS:
+        if pull_table == table:
+            cust_col = pull_cust
+            break
+    if not table.startswith("reestr_contract_"):
+        return None
+    stage = stage_from_source_table(table)
+    is_223 = "223" in table
+    # Mirror _pull_source_rows: terminal physical tables may lack these columns.
+    cols = _tender_dicts(
+        tender_db,
+        "SELECT column_name FROM information_schema.columns WHERE table_name = %(t)s",
+        {"t": table},
+    ) or []
+    col_set = {str(c.get("column_name") or "") for c in cols}
+    upd_expr = "c.updated_at" if "updated_at" in col_set else "NULL::timestamptz"
+    cre_expr = "c.created_at" if "created_at" in col_set else "NULL::timestamptz"
+    if stage == SourceStage.AWARDED:
+        contractor_col = _CONTRACTOR_SELECT
+        contractor_join = _CONTRACTOR_JOIN
+    else:
+        contractor_col = "NULL::text AS _dummy"
+        contractor_join = ""
+    sql = f"""
+        SELECT
+            c.id AS source_id,
+            c.contract_number,
+            c.auction_name,
+            c.initial_price,
+            c.final_price,
+            c.{cust_col} AS customer,
+            c.start_date,
+            c.end_date,
+            c.delivery_start_date,
+            c.delivery_end_date,
+            c.tender_link,
+            {upd_expr} AS source_updated_at,
+            {cre_expr} AS source_created_at,
+            c.customer_id AS source_customer_id,
+            {_REGION_SELECT},
+            {_OKPD_SELECT},
+            {contractor_col}
+        FROM {table} c
+        {_OKPD_JOIN}
+        {_REGION_JOIN}
+        {contractor_join}
+        WHERE c.id = %(sid)s
+        LIMIT 1
+    """
+    rows = _tender_dicts(tender_db, sql, {"sid": int(source_id)}) or []
+    if not rows:
+        return None
+    row = rows[0]
+    row["source_table"] = table
+    return row
+
+def _row_unchanged(existing: Dict[str, Any], payload: Dict[str, Any]) -> bool:
+    """Defect-2 helper: True when the projected payload equals the stored row.
+
+    Compares the writable projection fields against the existing CRM row so an
+    unchanged source row never triggers an UPDATE (and therefore never bumps
+    ``crm_updated_at``). Only fields the writer actually sets are compared;
+    unrelated/user columns are preserved untouched either way.
+    """
+    comparable_fields = (
+        "source_table",
+        "source_id",
+        "contract_number",
+        "auction_name",
+        "initial_price",
+        "final_price",
+        "customer",
+        "delivery_region",
+        "region_id",
+        "okpd_code",
+        "okpd_name",
+        "start_date",
+        "end_date",
+        "delivery_start_date",
+        "delivery_end_date",
+        "tender_link",
+        "source_updated_at",
+        "crm_stage",
+        "award_status",
+        "winner_name",
+        "winner_inn",
+        "final_contract_price",
+        "deadline_trust",
+        "source_awarded_table",
+        "source_awarded_id",
+    )
+    for field in comparable_fields:
+        lhs = payload.get(field)
+        rhs = existing.get(field)
+        if lhs is None:
+            lhs = None
+        if rhs is None:
+            rhs = None
+        if lhs != rhs:
+            # Allow int-like numeric equality (psycopg may return str vs int).
+            if field in {"initial_price", "final_price", "final_contract_price"}:
+                try:
+                    if float(lhs or 0) == float(rhs or 0):
+                        continue
+                except (TypeError, ValueError):
+                    pass
+            if field in {"source_id", "region_id", "source_awarded_id"}:
+                try:
+                    if int(lhs or 0) == int(rhs or 0):
+                        continue
+                except (TypeError, ValueError):
+                    pass
+            return False
+    return True
+
+
 def _factual_completeness(row: Dict[str, Any]) -> Tuple:
     """Deterministic 'most complete factual row' score (no synthetic merge)."""
     try:
@@ -1007,7 +1157,7 @@ def _upsert_one(crm_db, row: Dict[str, Any], existing: Optional[Dict[str, Any]],
         "source_table": row.get("source_table"),
         "source_id": int(row["source_id"]),
         "contract_number": cn or f"MISSING-{row.get('source_table')}-{row.get('source_id')}",
-        "auction_name": title or "(без названия)",
+        "auction_name": title or "(Р±РµР· РЅР°Р·РІР°РЅРёСЏ)",
         "initial_price": row.get("initial_price"),
         "final_price": row.get("final_price"),
         "customer": row.get("customer"),
@@ -1032,6 +1182,13 @@ def _upsert_one(crm_db, row: Dict[str, Any], existing: Optional[Dict[str, Any]],
     if stage == SourceStage.AWARDED:
         payload["source_awarded_table"] = row.get("source_table")
         payload["source_awarded_id"] = int(row["source_id"])
+
+    # Defect-2 fix: detect a real change before touching the row. An existing
+    # card whose writable fields are all equal to the source-projected payload
+    # must NOT be re-written (no UPDATE, no crm_updated_at bump). This prevents
+    # mass technical-ballast UPSERTs and keeps crm_updated_at stable.
+    if existing is not None and _row_unchanged(existing, payload):
+        return "unchanged"
 
     if dry_run:
         if existing is None:
@@ -1246,11 +1403,6 @@ def _run_v3_projection_sync_body(
             continue
         if not retention.should_remain:
             continue
-        if existing is not None:
-            result.keep_cards_allowed = True
-            eligible.append(row)
-            lifecycle_keys.add(ident.key())
-            continue
         if not pre_admitted:
             result.pre_admission_skipped += 1
             result.pre_admission_skip_reasons[pre_reason] = result.pre_admission_skip_reasons.get(pre_reason, 0) + 1
@@ -1273,6 +1425,36 @@ def _run_v3_projection_sync_body(
         elif gate_action == REJECTED:
             result.gate_rejected += 1
         if gate_action != ACCEPTED:
+            if existing is not None:
+                # Preserve an existing user/commercial card exactly as-is; it
+                # is not deleted and not re-written through the gate.
+                result.keep_cards_allowed = True
+            elif gate.recheck_eligible:
+                # WIP-34.S1-F defect-3: persist a compact REVIEW/WAITING
+                # candidate (no full CRM card) so a later run can re-check
+                # it even when the S7 source_updated_at did not change and
+                # the incremental watermark skipped the row.
+                try:
+                    persist_review_candidate(
+                        crm_db,
+                        source_table=str(row.get("source_table") or ""),
+                        source_id=int(row["source_id"]),
+                        contract_number=row.get("contract_number"),
+                        source_updated_at=row.get("source_updated_at"),
+                        gate_status=gate_action,
+                        gate_reason=gate.reason,
+                        recheck_eligible=gate.recheck_eligible,
+                        evidence_meta=dict(gate.meta or {}),
+                        admission_state=gate.admission_state,
+                        admission_reason=gate.admission_reason,
+                        scope_type=gate.scope_type,
+                        lifecycle_mode=gate.lifecycle_mode,
+                    )
+                    result.review_candidates_persisted += 1
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "WIP-34.S1 review candidate persist failed, skipped: %s", exc
+                    )
             result.gate_skipped.append(
                 {
                     "status": gate_action,
@@ -1339,10 +1521,162 @@ def _run_v3_projection_sync_body(
                         str(row.get("source_table") or ""),
                         row.get("end_date"),
                     )[0]
+        elif action == "unchanged":
+            # Defect-2: same fields -> no write, no crm_updated_at bump.
+            result.to_unchanged += 1
         elif action == "duplicate":
             result.duplicates_suppressed += 1
         elif action == "error":
             result.errors += 1
+
+    # WIP-34.S1-F defect-3: bounded, durable re-check of persisted REVIEW
+    # candidates.  This is independent of the S7 source watermark: candidates are
+    # scheduled by their own next_check_at/backoff and re-fetched by S7 identity.
+    # No full CRM card is created for a REVIEW decision; only a later ACCEPTED
+    # result, passed through the normal admission + retention path, may insert.
+    try:
+        ensure_review_candidate_table(crm_db)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("WIP-34.S1 review candidate store unavailable: %s", exc)
+    else:
+        batch = []
+        try:
+            batch = claim_review_batch(crm_db, limit=REVIEW_CANDIDATE_BATCH_LIMIT)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("WIP-34.S1 review candidate claim failed: %s", exc)
+        for candidate in batch:
+            cand_id = int(candidate["id"])
+            source_table = str(candidate.get("source_table") or "")
+            source_id = candidate.get("source_id")
+            if source_id is None:
+                continue
+            result.review_candidates_rechecked += 1
+            fresh = None
+            try:
+                fresh = _fetch_source_row_by_identity(tender_db, source_table, int(source_id))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("WIP-34.S1 review candidate S7 refresh failed: %s", exc)
+            if fresh is None:
+                # S7 row disappeared -> drop candidate (receipt chain closed).
+                try:
+                    from src.services.commercial_routing_v3.review_candidate_store import drop_review_candidate
+                    drop_review_candidate(crm_db, cand_id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("WIP-34.S1 review candidate drop failed: %s", exc)
+                continue
+            # Normal admission + retention re-run (promote only if fully admitted).
+            refresh_ident = resolve_lifecycle_identity(
+                source_table=source_table,
+                source_id=source_id,
+                contract_number=fresh.get("contract_number"),
+            )
+            refresh_existing = _find_existing_indexed(crm_index, refresh_ident)
+            try:
+                refresh_admit = admit_source_row(
+                    source_table=source_table,
+                    source_id=source_id,
+                    contract_number=fresh.get("contract_number"),
+                    auction_name=fresh.get("auction_name"),
+                    source_updated_at=fresh.get("source_updated_at"),
+                    awarded_watermark=wm,
+                    crm_has_lifecycle_identity=refresh_existing is not None,
+                    enabled=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("WIP-34.S1 review candidate admission failed: %s", exc)
+                continue
+            if not refresh_admit.admit:
+                try:
+                    record_review_check(
+                        crm_db, cand_id, result="REVIEW",
+                        attempt_count=int(candidate.get("attempt_count") or 0),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("WIP-34.S1 review candidate check record failed: %s", exc)
+                continue
+            try:
+                refresh_pre, _pre_reason, refresh_retention = _pre_admit_new_card(
+                    fresh, refresh_existing, as_of_date=retention_as_of
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("WIP-34.S1 review candidate retention failed: %s", exc)
+                continue
+            if (
+                refresh_existing is None
+                and (
+                    not refresh_pre
+                    or refresh_retention.decision == RetentionDecision.AMBIGUOUS
+                    or not refresh_retention.should_remain
+                )
+            ):
+                # Not admitted -> keep as REVIEW with backoff (never a card).
+                try:
+                    record_review_check(
+                        crm_db, cand_id, result="REVIEW",
+                        attempt_count=int(candidate.get("attempt_count") or 0),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("WIP-34.S1 review candidate check record failed: %s", exc)
+                continue
+            refresh_gate = resolve_gate_decision(
+                fresh,
+                as_of=retention_as_of,
+                prior_evidence_fn=_prior_evidence,
+                document_evidence_fn=_document_evidence,
+            )
+            if refresh_gate.status != ACCEPTED:
+                # Repeated REVIEW / WAITING / REJECTED: stay REVIEW (or terminal
+                # REJECTED), never materialise a CRM card; backoff prevents starvation.
+                try:
+                    record_review_check(
+                        crm_db, cand_id, result=refresh_gate.status,
+                        attempt_count=int(candidate.get("attempt_count") or 0),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("WIP-34.S1 review candidate check record failed: %s", exc)
+                continue
+            action = _upsert_one(crm_db, fresh, refresh_existing, dry_run=dry_run)
+            if action in {"insert", "update", "reconcile"}:
+                if action == "insert":
+                    result.to_insert += 1
+                    if not dry_run:
+                        result.inserted += 1
+                        _materialize_accepted_authority(crm_db, fresh, dry_run=dry_run)
+                        # keep index coherent for later candidates in same run
+                        new_row = {
+                            "id": -1,
+                            "source_table": source_table,
+                            "source_id": source_id,
+                            "contract_number": normalize_contract_number(fresh.get("contract_number")),
+                            "crm_stage": _crm_stage_for(source_table, fresh.get("end_date"))[0],
+                        }
+                        crm_index["by_prov"][(source_table, int(source_id))] = new_row
+                        if new_row["contract_number"]:
+                            crm_index["by_stable"][refresh_ident.key()] = new_row
+                elif action == "update":
+                    result.to_update += 1
+                    if not dry_run:
+                        result.updated += 1
+                elif action == "reconcile":
+                    result.to_reconcile += 1
+                    if not dry_run:
+                        result.stage_reconciled += 1
+                        result.updated += 1
+                result.review_candidates_promoted += 1
+                try:
+                    promote_review_candidate(crm_db, cand_id, procurement_id=int(candidate.get("procurement_id") or 0))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("WIP-34.S1 review candidate promote mark failed: %s", exc)
+            else:
+                # Duplicate / unchanged / error: keep the candidate in the pool
+                # (duplicate identity must not double-insert) but advance backoff.
+                try:
+                    record_review_check(
+                        crm_db, cand_id, result="REVIEW",
+                        attempt_count=int(candidate.get("attempt_count") or 0),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("WIP-34.S1 review candidate check record failed: %s", exc)
 
     # Legacy preserve: existing CRM rows not matched by this projection pass
     after_plan_touched = result.to_insert + result.to_update + result.to_reconcile
