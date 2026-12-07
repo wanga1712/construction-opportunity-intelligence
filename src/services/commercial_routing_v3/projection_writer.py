@@ -29,10 +29,44 @@ from src.services.commercial_routing_v3.projection import (
     stage_from_source_table,
 )
 from src.services.commercial_routing_v3.source_contour import resolve_source_contour
+from src.services.commercial_routing_v3.daily_retention import (
+    DailyRetentionResult,
+    PREDICATE_VERSION as DAILY_RETENTION_PREDICATE_VERSION,
+    RetentionDecision,
+    decide_daily_retention,
+)
 from src.services.commercial_routing_v3.source_lifecycle import (
     lifecycle_crm_stage_status,
     normalize_source_lifecycle_event,
 )
+from src.services.pre_research_scope_gate import (
+    SCOPE_DESIGN,
+    SCOPE_DIRECT_GOODS,
+    SCOPE_WORKS_EMBEDDED,
+    classify_pre_research_scope,
+)
+
+from src.services.commercial_routing_v3.commercial_preadmission_gate import (
+    ACCEPTED,
+    REJECTED,
+    REVIEW,
+    WAITING,
+    resolve_gate_decision,
+)
+
+from src.services.commercial_routing_v3.business_research_admission import (
+    ADMISSION_POLICY_VERSION,
+    decide_admission,
+)
+
+from src.services.commercial_routing_v3.okpd_priors import (
+    load_okpd_priors_from_db,
+    match_okpd_priors,
+)
+from src.services.commercial_routing_v3.document_links import (
+    resolve_document_links,
+)
+
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +154,29 @@ class ProjectionSyncResult:
     duplicates_suppressed: int = 0
     legacy_preserved: int = 0
     full_awarded_ignored: int = 0
+    pre_admission_skipped: int = 0
+    pre_admission_skip_reasons: Dict[str, int] = field(default_factory=dict)
+    awarded_direct_removed: int = 0
+    retention_keep_visible: int = 0
+    retention_keep_hidden_grace: int = 0
+    retention_keep_execution_future: int = 0
+    retention_remove_direct: int = 0
+    retention_remove_object_grace_expired: int = 0
+    retention_remove_completed: int = 0
+    retention_remove_execution_expired: int = 0
+    retention_ambiguous: int = 0
+    existing_card_bypasses: int = 0
+    existing_remove_candidates_updated: int = 0
+    removed_candidates_scheduled_for_insert: int = 0
+    keep_cards_allowed: bool = False
+    ambiguous_cards_preserved: bool = False
+    gate_accepted: int = 0
+    gate_review: int = 0
+    gate_waiting: int = 0
+    gate_rejected: int = 0
+    gate_decisions: Dict[str, int] = field(default_factory=dict)
+    gate_skipped: List[Dict[str, Any]] = field(default_factory=list)
+    write_actions: int = 0
     errors: int = 0
     pending_routing_count: int = 0
     skipped_lock: int = 0
@@ -151,6 +208,30 @@ class ProjectionSyncResult:
             "duplicates_suppressed": self.duplicates_suppressed,
             "legacy_preserved": self.legacy_preserved,
             "full_awarded_ignored": self.full_awarded_ignored,
+            "pre_admission_skipped": self.pre_admission_skipped,
+            "pre_admission_skip_reasons": self.pre_admission_skip_reasons,
+            "awarded_direct_removed": self.awarded_direct_removed,
+            "retention_predicate_version": DAILY_RETENTION_PREDICATE_VERSION,
+            "retention_keep_visible": self.retention_keep_visible,
+            "retention_keep_hidden_grace": self.retention_keep_hidden_grace,
+            "retention_keep_execution_future": self.retention_keep_execution_future,
+            "retention_remove_direct": self.retention_remove_direct,
+            "retention_remove_object_grace_expired": self.retention_remove_object_grace_expired,
+            "retention_remove_completed": self.retention_remove_completed,
+            "retention_remove_execution_expired": self.retention_remove_execution_expired,
+            "retention_ambiguous": self.retention_ambiguous,
+            "existing_card_bypasses": self.existing_card_bypasses,
+            "existing_remove_candidates_updated": self.existing_remove_candidates_updated,
+            "removed_candidates_scheduled_for_insert": self.removed_candidates_scheduled_for_insert,
+            "keep_cards_allowed": self.keep_cards_allowed,
+            "ambiguous_cards_preserved": self.ambiguous_cards_preserved,
+            "gate_accepted": self.gate_accepted,
+            "gate_review": self.gate_review,
+            "gate_waiting": self.gate_waiting,
+            "gate_rejected": self.gate_rejected,
+            "gate_decisions": self.gate_decisions,
+            "gate_skipped": self.gate_skipped,
+            "write_actions": self.write_actions,
             "errors": self.errors,
             "pending_routing_count": self.pending_routing_count,
             "skipped_lock": self.skipped_lock,
@@ -169,6 +250,130 @@ def _tender_dicts(tender_db, sql: str, params: Optional[dict] = None) -> List[Di
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(sql, params)
         return [dict(r) for r in cur.fetchall()]
+
+
+def _crm_current_date(crm_db) -> date:
+    rows = crm_db.execute_query("SELECT current_date AS as_of_date") or []
+    if not rows:
+        raise RuntimeError("CRM_CURRENT_DATE_UNAVAILABLE")
+    row = rows[0]
+    value = row.get("as_of_date") if isinstance(row, dict) else row[0]
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return date.fromisoformat(str(value)[:10])
+
+
+def _source_datetime(value: Any) -> Optional[datetime]:
+    if isinstance(value, str):
+        try:
+            if " " in value:
+                return datetime.strptime(value.split(".")[0], "%Y-%m-%d %H:%M:%S")
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=None)
+        except ValueError:
+            return None
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None)
+    return None
+
+
+def _effective_source_deadline(row: Dict[str, Any]) -> Tuple[Any, str, bool]:
+    effective_end = row.get("end_date")
+    if not str(row.get("source_table") or "").startswith("reestr_contract_223_fz"):
+        return effective_end, "TRUSTED", False
+    source_created = _source_datetime(row.get("source_created_at"))
+    is_stale_source = bool(source_created and source_created < datetime(2026, 8, 16))
+    if not is_stale_source:
+        return effective_end, "TRUSTED", False
+    source_updated = _source_datetime(row.get("source_updated_at"))
+    is_repaired = bool(source_updated and source_updated >= datetime(2026, 8, 16))
+    if is_repaired:
+        return effective_end, "RECOVERED", True
+    return None, "UNRECOVERABLE_LEGACY", True
+
+
+def _pre_admit_new_card(
+    row: Dict[str, Any],
+    existing: Optional[Dict[str, Any]],
+    *,
+    as_of_date: date,
+) -> Tuple[bool, str, DailyRetentionResult]:
+    """Apply retention to existing cards and admission+retention to new rows."""
+    source_table = str(row.get("source_table") or "")
+    raw_stage = stage_from_source_table(source_table)
+    effective_end, deadline_trust, _ = _effective_source_deadline(row)
+    end_date = effective_end or (existing or {}).get("end_date")
+    if deadline_trust == "UNRECOVERABLE_LEGACY":
+        end_date = None
+    projected_stage, projected_status = _crm_stage_for(
+        source_table, end_date, raw_stage
+    )
+    stage = normalize_source_lifecycle_event(
+        source_table=source_table,
+        crm_stage=projected_stage,
+        award_status=projected_status,
+        end_date=row.get("end_date"),
+    )
+    scope = classify_pre_research_scope(row.get("auction_name"), row.get("okpd_code"))
+    scope_type = str((existing or {}).get("procurement_scope_type") or "").strip().upper()
+    if scope_type not in {SCOPE_DIRECT_GOODS, SCOPE_WORKS_EMBEDDED, SCOPE_DESIGN}:
+        scope_type = str(scope.get("procurement_scope_type") or "UNKNOWN").strip().upper()
+
+    prior = existing or {}
+    prior_completed = any(
+        str(prior.get(key) or "").strip().casefold() == "completed"
+        for key in ("crm_stage", "award_status", "source_status", "source_lifecycle")
+    )
+    prior_awarded = (
+        str(prior.get("crm_stage") or "").strip().casefold() in {"razygranye", "awarded"}
+        or str(prior.get("award_status") or "").strip().casefold() in {"razygranye", "awarded"}
+        or str(prior.get("source_lifecycle") or "").strip().casefold() == "awarded"
+    )
+    projected_awarded = str(stage).strip().casefold() in {"razygranye", "awarded"} or str(
+        projected_status
+    ).strip().casefold() == "awarded"
+    if "completed" in source_table.casefold():
+        stage_value, status_value = "completed", "completed"
+    elif prior_completed or (prior_awarded and not projected_awarded):
+        stage_value, status_value = prior.get("crm_stage"), prior.get("award_status")
+    else:
+        stage_value, status_value = stage, projected_status
+
+    retention = decide_daily_retention(
+        scope_type=scope_type,
+        crm_stage=stage_value,
+        award_status=status_value,
+        source_lifecycle=prior.get("source_lifecycle"),
+        source_status=prior.get("source_status"),
+        end_date=end_date,
+        execution_end_at=row.get("execution_end_at") or prior.get("execution_end_at"),
+        delivery_end_date=row.get("delivery_end_date") or prior.get("delivery_end_date"),
+        contract_signed_at=row.get("contract_signed_at") or prior.get("contract_signed_at"),
+        as_of_date=as_of_date,
+    )
+    if existing is not None:
+        return retention.should_remain, retention.reason, retention
+    # Route uncertainty is not a commercial rejection.  Preserve a real,
+    # current OPEN source row for document discovery only when its source
+    # deadline is trusted and still valid; missing/expired deadlines remain
+    # excluded by the lifecycle authority above.
+    if (
+        stage == SourceStage.OPEN
+        and scope_type == "UNKNOWN"
+        and deadline_trust in {"TRUSTED", "RECOVERED"}
+        and end_date is not None
+        and end_date >= as_of_date
+    ):
+        return True, "OPEN:REVIEW_REQUIRED:SCOPE_UNKNOWN_DOCUMENT_DISCOVERY", retention
+    if retention.decision == RetentionDecision.AMBIGUOUS or not retention.should_remain:
+        return False, retention.reason, retention
+
+    if stage in {SourceStage.OPEN, SourceStage.WAITING_SOURCE_OUTCOME} and scope_type in {SCOPE_DIRECT_GOODS, SCOPE_WORKS_EMBEDDED, SCOPE_DESIGN}:
+        return True, f"{stage.value}:{scope_type}", retention
+    if stage == SourceStage.AWARDED and scope_type in {SCOPE_WORKS_EMBEDDED, SCOPE_DESIGN}:
+        return True, f"{stage.value}:{scope_type}", retention
+    return False, f"{stage.value}:{scope_type}:{scope.get('scope_method') or 'unknown'}", retention
 
 
 def _crm_scalar(crm_db, sql: str, params: Optional[dict] = None) -> int:
@@ -321,9 +526,14 @@ def _rederive_local_lifecycle(crm_db, dry_run: bool) -> Dict[str, int]:
 def _build_crm_index(crm_db) -> Dict[str, Any]:
     """In-memory lifecycle index to avoid N+1 lookups."""
     rows = crm_db.execute_query(
-        "SELECT id, source_table, source_id, contract_number, crm_stage, "
-        "source_awarded_table, source_awarded_id, ai_assessment_status "
-        "FROM crm_procurements"
+        "SELECT p.id, p.source_table, p.source_id, p.contract_number, p.crm_stage, "
+        "p.award_status, p.source_status, p.end_date, p.delivery_end_date, "
+        "p.contract_signed_at, p.execution_end_at, p.deadline_trust, "
+        "p.source_awarded_table, p.source_awarded_id, p.ai_assessment_status, "
+        "a.source_lifecycle, a.procurement_scope_type, a.admission_state, "
+        "a.admission_policy_version "
+        "FROM crm_procurements p "
+        "LEFT JOIN crm_procurement_scope_authority a ON a.procurement_id = p.id"
     ) or []
     by_stable: Dict[Tuple, Dict[str, Any]] = {}
     by_prov: Dict[Tuple, Dict[str, Any]] = {}
@@ -448,7 +658,10 @@ def _pull_source_rows(
         if stage not in (SourceStage.AWARDED, SourceStage.TERMINAL):
             # Incremental open pull: only rows changed since the previous
             # successful cycle (WIP=S7-S13-LIFECYCLE-SYNC-1 section 5).
-            wm_clause = "WHERE c.updated_at > %(owm)s" if open_watermark is not None else ""
+            if stage == SourceStage.WAITING_SOURCE_OUTCOME and "223" in table:
+                wm_clause = "WHERE c.end_date >= current_date"
+            else:
+                wm_clause = "WHERE c.updated_at > %(owm)s" if open_watermark is not None else ""
             sql = f"""
                 SELECT
                     c.id AS source_id,
@@ -474,7 +687,12 @@ def _pull_source_rows(
             """
             rows = _tender_dicts(
                 tender_db, sql,
-                {"owm": open_watermark} if open_watermark is not None else None,
+                (
+                    {"owm": open_watermark}
+                    if open_watermark is not None
+                    and not (stage == SourceStage.WAITING_SOURCE_OUTCOME and "223" in table)
+                    else None
+                ),
             )
             for row in rows:
                 row["source_table"] = table
@@ -618,6 +836,78 @@ def _dedupe_by_lifecycle(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]
             ):
                 best[ident.key()] = row
     return list(best.values())
+
+
+def _materialize_accepted_authority(crm_db, row, dry_run: bool) -> None:
+    """WIP-34.S1: deterministic scope-authority materialisation for exactly the
+    rows the gate ACCEPTED and the writer inserted as NEW cards.
+
+    Replaces the removed mass path (30-admission-materialize.conf) for the
+    selected (accepted) subset: one scope_authority row per new card, same
+    structure/values and fail-closed CHECK contract as admission_gate_materialize.
+    No cross-database writes; CRM DB only. Existing cards keep their authority
+    and bypass this path."""
+    if dry_run:
+        return
+    source_table = str(row.get("source_table") or "")
+    source_id = row.get("source_id")
+    if not source_table or source_id is None:
+        return
+    rows = crm_db.execute_query(
+        "SELECT id FROM crm_procurements WHERE source_table = %(st)s AND source_id = %(sid)s LIMIT 1",
+        {"st": source_table, "sid": int(source_id)},
+    )
+    if not rows:
+        return
+    pid = int(rows[0]["id"]) if isinstance(rows[0], dict) else int(rows[0][0])
+    scope_res = classify_pre_research_scope(row.get("auction_name"), row.get("okpd_code"))
+    scope_type = str(scope_res.get("procurement_scope_type") or "UNKNOWN").strip()
+    scope_method = str(scope_res.get("scope_method") or "PRE_RESEARCH_SCOPE_GATE")
+    lifecycle = normalize_source_lifecycle_event(
+        source_table=source_table,
+        crm_stage=row.get("crm_stage"),
+        award_status=row.get("award_status"),
+        end_date=row.get("end_date"),
+    ).value
+    admission_state, admission_reason = decide_admission(lifecycle, scope_type)
+    scope_confidence = scope_res.get("scope_confidence", 0.9)
+    scope_version = scope_res.get("scope_version", "1.1")
+    crm_db.execute_update(
+        """
+        INSERT INTO crm_procurement_scope_authority
+            (procurement_id, source_lifecycle, procurement_scope_type,
+             scope_confidence, scope_method, scope_version, scope_evidence,
+             scope_evaluated_at, admission_state, admission_reason,
+             admission_policy_version, admission_evaluated_at, updated_at)
+        VALUES (%(pid)s, %(lifecycle)s, %(scope_type)s,
+                %(confidence)s, %(method)s, %(version)s,
+                %(evidence)s::jsonb, now(), %(admission_state)s,
+                %(admission_reason)s, %(policy)s, now(), now())
+        ON CONFLICT (procurement_id) DO UPDATE SET
+            source_lifecycle = EXCLUDED.source_lifecycle,
+            procurement_scope_type = EXCLUDED.procurement_scope_type,
+            scope_confidence = EXCLUDED.scope_confidence,
+            scope_method = EXCLUDED.scope_method,
+            scope_version = EXCLUDED.scope_version,
+            admission_state = EXCLUDED.admission_state,
+            admission_reason = EXCLUDED.admission_reason,
+            admission_policy_version = EXCLUDED.admission_policy_version,
+            admission_evaluated_at = EXCLUDED.admission_evaluated_at,
+            updated_at = EXCLUDED.updated_at
+        """,
+        {
+            "pid": pid,
+            "lifecycle": lifecycle,
+            "scope_type": scope_type,
+            "confidence": scope_confidence,
+            "method": scope_method,
+            "version": scope_version,
+            "evidence": "{\"post_research_feature_count\": \"0\"}",
+            "admission_state": admission_state,
+            "admission_reason": admission_reason,
+            "policy": ADMISSION_POLICY_VERSION,
+        },
+    )
 
 
 def _upsert_one(crm_db, row: Dict[str, Any], existing: Optional[Dict[str, Any]], dry_run: bool) -> str:
@@ -873,6 +1163,7 @@ def _run_v3_projection_sync_body(
     run_started = datetime.now(timezone.utc)
     wm = awarded_watermark or datetime.now(timezone.utc)
     before = _crm_scalar(crm_db, "SELECT count(*) FROM crm_procurements")
+    retention_as_of = _crm_current_date(crm_db)
 
     raw_rows, result = _pull_source_rows(
         tender_db, crm_db, awarded_watermark=wm, open_watermark=open_watermark
@@ -880,6 +1171,31 @@ def _run_v3_projection_sync_body(
     result.dry_run = dry_run
     result.s13_crm_before = before
     crm_index = _build_crm_index(crm_db)
+
+    # WIP-34.S1: canonical materialisation evidence loaded read-only once per
+    # cycle. OKPD priors come from S13 crm_category_okpd_priors (active only);
+    # S7 canonical document links are resolved per new row before the gate.
+    okpd_priors = []
+    try:
+        okpd_priors = load_okpd_priors_from_db(crm_db) or []
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("WIP-34.S1 okpd priors load failed, gate will fail closed: %s", exc)
+        okpd_priors = []
+
+    def _prior_evidence(row):
+        return match_okpd_priors(str(row.get("okpd_code") or ""), okpd_priors)
+
+    def _document_evidence(row):
+        try:
+            return resolve_document_links(
+                source_table=str(row.get("source_table") or ""),
+                source_id=row.get("source_id"),
+                contract_number=row.get("contract_number"),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("WIP-34.S1 document link resolve failed, fail closed: %s", exc)
+            return {}
+
 
     # Admission + lifecycle unique set
     eligible: List[Dict[str, Any]] = []
@@ -905,6 +1221,73 @@ def _run_v3_projection_sync_body(
             if decision.reason == NotProjectedReason.FULL_AWARDED_HISTORY_EXCLUDED:
                 result.full_awarded_ignored += 1
             continue
+        pre_admitted, pre_reason, retention = _pre_admit_new_card(
+            row, existing, as_of_date=retention_as_of
+        )
+        retention_counter = {
+            RetentionDecision.KEEP_VISIBLE: "retention_keep_visible",
+            RetentionDecision.KEEP_HIDDEN_GRACE: "retention_keep_hidden_grace",
+            RetentionDecision.KEEP_EXECUTION_IN_FUTURE: "retention_keep_execution_future",
+            RetentionDecision.REMOVE_DIRECT_AFTER_END: "retention_remove_direct",
+            RetentionDecision.REMOVE_OBJECT_NO_AWARD_AFTER_35D: "retention_remove_object_grace_expired",
+            RetentionDecision.REMOVE_COMPLETED: "retention_remove_completed",
+            RetentionDecision.REMOVE_EXECUTION_DATE_PASSED: "retention_remove_execution_expired",
+            RetentionDecision.AMBIGUOUS: "retention_ambiguous",
+        }[retention.decision]
+        setattr(result, retention_counter, getattr(result, retention_counter) + 1)
+        if retention.decision == RetentionDecision.AMBIGUOUS:
+            if existing is not None:
+                result.ambiguous_cards_preserved = True
+            else:
+                result.pre_admission_skipped += 1
+                result.pre_admission_skip_reasons[pre_reason] = (
+                    result.pre_admission_skip_reasons.get(pre_reason, 0) + 1
+                )
+            continue
+        if not retention.should_remain:
+            continue
+        if existing is not None:
+            result.keep_cards_allowed = True
+            eligible.append(row)
+            lifecycle_keys.add(ident.key())
+            continue
+        if not pre_admitted:
+            result.pre_admission_skipped += 1
+            result.pre_admission_skip_reasons[pre_reason] = result.pre_admission_skip_reasons.get(pre_reason, 0) + 1
+            continue
+        gate = resolve_gate_decision(
+            row,
+            as_of=retention_as_of,
+            prior_evidence_fn=_prior_evidence,
+            document_evidence_fn=_document_evidence,
+        )
+        gate_action = gate.status
+        result.gate_decisions.setdefault(gate_action, 0)
+        result.gate_decisions[gate_action] += 1
+        if gate_action == ACCEPTED:
+            result.gate_accepted += 1
+        elif gate_action == REVIEW:
+            result.gate_review += 1
+        elif gate_action == WAITING:
+            result.gate_waiting += 1
+        elif gate_action == REJECTED:
+            result.gate_rejected += 1
+        if gate_action != ACCEPTED:
+            result.gate_skipped.append(
+                {
+                    "status": gate_action,
+                    "reason": gate.reason,
+                    "source_table": row.get("source_table"),
+                    "source_id": row.get("source_id"),
+                    "contract_number": row.get("contract_number"),
+                    "admission_state": gate.admission_state,
+                    "admission_reason": gate.admission_reason,
+                    "scope_type": gate.scope_type,
+                    "lifecycle_mode": gate.lifecycle_mode,
+                }
+            )
+            continue
+        result.keep_cards_allowed = True
         eligible.append(row)
         lifecycle_keys.add(ident.key())
 
@@ -927,6 +1310,7 @@ def _run_v3_projection_sync_body(
             result.to_insert += 1
             if not dry_run:
                 result.inserted += 1
+                _materialize_accepted_authority(crm_db, row, dry_run=dry_run)
                 # keep index coherent for later rows in same run
                 new_row = {
                     "id": -1,
@@ -978,6 +1362,7 @@ def _run_v3_projection_sync_body(
         """,
     )
     result.details = {
+        "retention_as_of_date": retention_as_of.isoformat(),
         "awarded_watermark": wm.isoformat(),
         "eligible_raw": len(eligible),
         "open_pull_incremental": open_watermark is not None,
@@ -986,6 +1371,7 @@ def _run_v3_projection_sync_body(
         "OPEN_REQUIRES_USER_OKPD": OPEN_REQUIRES_USER_OKPD,
         "FULL_AWARDED_HISTORY_IMPORTED": FULL_AWARDED_HISTORY_IMPORTED,
         "after_plan_touched": after_plan_touched,
+        "gate_skipped": result.gate_skipped,
     }
     # Bounded temporal re-derivation: no S7 read, physical 'torgi' rows only.
     local = _rederive_local_lifecycle(crm_db, dry_run)
@@ -994,6 +1380,7 @@ def _run_v3_projection_sync_body(
     if not dry_run:
         result.s13_crm_after = _crm_scalar(crm_db, "SELECT count(*) FROM crm_procurements")
     result.runtime_seconds = round((datetime.now(timezone.utc) - run_started).total_seconds(), 2)
+    result.write_actions = 0 if dry_run else result.inserted + result.updated
     logger.info("V3 projection sync result: %s", result.as_dict())
     return result.as_dict()
 
@@ -1041,3 +1428,5 @@ def run_v3_projection_sync(
 
     _finish_sync_job(crm_db, job_id, payload)
     return payload
+
+
