@@ -1472,27 +1472,29 @@ def _run_v3_projection_sync_body(
                 # candidate (no full CRM card) so a later run can re-check
                 # it even when the S7 source_updated_at did not change and
                 # the incremental watermark skipped the row.
-                try:
-                    persist_review_candidate(
-                        crm_db,
-                        source_table=str(row.get("source_table") or ""),
-                        source_id=int(row["source_id"]),
-                        contract_number=row.get("contract_number"),
-                        source_updated_at=row.get("source_updated_at"),
-                        gate_status=gate_action,
-                        gate_reason=gate.reason,
-                        recheck_eligible=gate.recheck_eligible,
-                        evidence_meta=dict(gate.meta or {}),
-                        admission_state=gate.admission_state,
-                        admission_reason=gate.admission_reason,
-                        scope_type=gate.scope_type,
-                        lifecycle_mode=gate.lifecycle_mode,
-                    )
-                    result.review_candidates_persisted += 1
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "WIP-34.S1 review candidate persist failed, skipped: %s", exc
-                    )
+                if not dry_run:
+                    try:
+                        persist_review_candidate(
+                            crm_db,
+                            source_table=str(row.get("source_table") or ""),
+                            source_id=int(row["source_id"]),
+                            contract_number=row.get("contract_number"),
+                            source_updated_at=row.get("source_updated_at"),
+                            gate_status=gate_action,
+                            gate_reason=gate.reason,
+                            recheck_eligible=gate.recheck_eligible,
+                            evidence_meta=dict(gate.meta or {}),
+                            admission_state=gate.admission_state,
+                            admission_reason=gate.admission_reason,
+                            scope_type=gate.scope_type,
+                            lifecycle_mode=gate.lifecycle_mode,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "WIP-34.S1 review candidate persist failed, skipped: %s", exc
+                        )
+                # We count persisted candidates even in dry-run as a projection metric
+                result.review_candidates_persisted += 1
             result.gate_skipped.append(
                 {
                     "status": gate_action,
@@ -1594,6 +1596,7 @@ def _run_v3_projection_sync_body(
     else:
         for candidate in batch:
             cand_id = int(candidate["id"])
+            worker_id = str(candidate.get("claimed_by") or "")
             source_table = str(candidate.get("source_table") or "")
             source_id = candidate.get("source_id")
             if source_id is None:
@@ -1620,7 +1623,7 @@ def _run_v3_projection_sync_body(
                         from src.services.commercial_routing_v3.review_candidate_store import (
                             drop_review_candidate,
                         )
-                        drop_review_candidate(crm_db, cand_id)
+                        drop_review_candidate(crm_db, cand_id, worker_id=worker_id)
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("WIP-34.S1 review candidate drop failed: %s", exc)
                     continue
@@ -1649,6 +1652,7 @@ def _run_v3_projection_sync_body(
                     try:
                         record_review_check(
                             crm_db, cand_id, result="REVIEW",
+                            worker_id=worker_id,
                             attempt_count=int(candidate.get("attempt_count") or 0),
                         )
                     except Exception as exc:  # noqa: BLE001
@@ -1673,6 +1677,7 @@ def _run_v3_projection_sync_body(
                     try:
                         record_review_check(
                             crm_db, cand_id, result="REVIEW",
+                            worker_id=worker_id,
                             attempt_count=int(candidate.get("attempt_count") or 0),
                         )
                     except Exception as exc:  # noqa: BLE001
@@ -1691,6 +1696,7 @@ def _run_v3_projection_sync_body(
                     try:
                         record_review_check(
                             crm_db, cand_id, result=refresh_gate.status,
+                            worker_id=worker_id,
                             attempt_count=int(candidate.get("attempt_count") or 0),
                         )
                     except Exception as exc:  # noqa: BLE001
@@ -1733,6 +1739,7 @@ def _run_v3_projection_sync_body(
                             crm_db,
                             cand_id,
                             procurement_id=int(candidate.get("procurement_id") or 0),
+                            worker_id=worker_id,
                         )
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("WIP-34.S1 review candidate promote mark failed: %s", exc)
@@ -1742,13 +1749,14 @@ def _run_v3_projection_sync_body(
                     try:
                         record_review_check(
                             crm_db, cand_id, result="REVIEW",
+                            worker_id=worker_id,
                             attempt_count=int(candidate.get("attempt_count") or 0),
                         )
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("WIP-34.S1 review candidate check record failed: %s", exc)
             finally:
                 try:
-                    release_review_candidate(crm_db, cand_id)
+                    release_review_candidate(crm_db, cand_id, worker_id=worker_id)
                 except Exception as rel_exc:  # noqa: BLE001
                     logger.warning("WIP-34.S1 review candidate lease release failed: %s", rel_exc)
 

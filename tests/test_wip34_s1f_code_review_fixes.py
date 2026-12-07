@@ -606,7 +606,7 @@ def test_review_batch_limit_and_progression_across_runs():
     assert len(first) == 2
     ids_first = {c["id"] for c in first}
     for c in first:
-        store.record_review_check(fake, c["id"], result="REVIEW", attempt_count=0, now=now)
+        store.record_review_check(fake, c["id"], result="REVIEW", attempt_count=0, worker_id="w1", now=now)
     # backoff moves the first batch out of the next claim window
     later = now + timedelta(minutes=1)
     second = store.claim_review_batch(fake, now=later, limit=50)
@@ -759,7 +759,7 @@ def test_release_review_candidate_clears_lease():
     now = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
     c = fake.add_candidate("reestr_contract_44_fz", 43, now=now)
     store.claim_review_batch(fake, now=now, limit=10, lease_seconds=600, worker_id="w1")
-    store.release_review_candidate(fake, c["id"])
+    store.release_review_candidate(fake, c["id"], worker_id="w1")
     assert fake.candidates[0]["claimed_by"] is None
     assert fake.candidates[0]["claimed_at"] is None
     assert fake.candidates[0]["claimed_until"] is None
@@ -792,12 +792,12 @@ def test_record_and_promote_clear_lease():
     now = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
     c = fake.add_candidate("reestr_contract_44_fz", 46, now=now)
     store.claim_review_batch(fake, now=now, limit=10, lease_seconds=600, worker_id="w1")
-    store.record_review_check(fake, c["id"], result="REVIEW", attempt_count=0, now=now)
+    store.record_review_check(fake, c["id"], result="REVIEW", attempt_count=0, worker_id="w1", now=now)
     assert fake.candidates[0]["claimed_by"] is None
     assert fake.candidates[0]["claimed_at"] is None
     assert fake.candidates[0]["claimed_until"] is None
     store.claim_review_batch(fake, now=now, limit=10, lease_seconds=600, worker_id="w1")
-    store.promote_review_candidate(fake, c["id"], procurement_id=999, now=now)
+    store.promote_review_candidate(fake, c["id"], procurement_id=999, worker_id="w1", now=now)
     assert fake.candidates[0]["gate_status"] == "PROMOTED"
     assert fake.candidates[0]["claimed_by"] is None
     assert fake.candidates[0]["claimed_until"] is None

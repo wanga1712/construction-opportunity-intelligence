@@ -17,6 +17,7 @@ the batch while still being re-tried regularly.
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -148,7 +149,7 @@ def claim_review_batch(
     """
     limit = max(1, min(int(limit), 500))
     now = now or datetime.now(timezone.utc)
-    worker = str(worker_id or "default-worker")
+    worker = str(worker_id) if worker_id else f"worker-{uuid.uuid4().hex}"
     rows = crm_db.execute_query(
         """
         UPDATE crm_v3_review_candidates SET
@@ -206,6 +207,7 @@ def record_review_check(
     *,
     result: str,
     attempt_count: int,
+    worker_id: str,
     now: Optional[datetime] = None,
 ) -> None:
     """Advance scheduling after one re-check of a REVIEW candidate.
@@ -235,7 +237,7 @@ def record_review_check(
             claimed_at = NULL,
             claimed_until = NULL,
             updated_at = %(now)s
-        WHERE id = %(id)s
+        WHERE id = %(id)s AND claimed_by = %(worker_id)s
         """,
         {
             "id": int(candidate_id),
@@ -244,11 +246,12 @@ def record_review_check(
             "result": str(result),
             "now": now,
             "next_at": next_at,
+            "worker_id": worker_id,
         },
     )
 
 
-def promote_review_candidate(crm_db: Any, candidate_id: int, procurement_id: int, now: Optional[datetime] = None) -> None:
+def promote_review_candidate(crm_db: Any, candidate_id: int, procurement_id: int, worker_id: str, now: Optional[datetime] = None) -> None:
     """Detailed promotion record: keeps last_check_result=ACCEPTED and id-side note."""
     now = now or datetime.now(timezone.utc)
     crm_db.execute_update(
@@ -261,11 +264,10 @@ def promote_review_candidate(crm_db: Any, candidate_id: int, procurement_id: int
             claimed_at = NULL,
             claimed_until = NULL,
             updated_at = %(now)s
-        WHERE id = %(id)s
+        WHERE id = %(id)s AND claimed_by = %(worker_id)s
         """,
-        {"id": int(candidate_id), "result": "ACCEPTED", "now": now},
+        {"id": int(candidate_id), "result": "ACCEPTED", "now": now, "worker_id": worker_id},
     )
-
 
 def count_active_review_candidates(crm_db: Any) -> int:
     rows = crm_db.execute_query(
@@ -276,22 +278,22 @@ def count_active_review_candidates(crm_db: Any) -> int:
     row = rows[0]
     return int(row["n"] if isinstance(row, dict) else row[0])
 
-def drop_review_candidate(crm_db: Any, candidate_id: int) -> None:
+def drop_review_candidate(crm_db: Any, candidate_id: int, worker_id: str) -> None:
     """Remove a persisted REVIEW candidate (e.g. the S7 row no longer exists)."""
     crm_db.execute_update(
-        "DELETE FROM crm_v3_review_candidates WHERE id = %(id)s",
-        {"id": int(candidate_id)},
+        "DELETE FROM crm_v3_review_candidates WHERE id = %(id)s AND claimed_by = %(worker_id)s",
+        {"id": int(candidate_id), "worker_id": worker_id},
     )
 
 
-def release_review_candidate(crm_db: Any, candidate_id: int) -> None:
+def release_review_candidate(crm_db: Any, candidate_id: int, worker_id: str) -> None:
     """Release the claim lease without changing scheduling (used after a failed
     re-check so the candidate is retried once backoff allows it)."""
     crm_db.execute_update(
         "UPDATE crm_v3_review_candidates SET "
         "claimed_by = NULL, claimed_at = NULL, claimed_until = NULL "
-        "WHERE id = %(id)s",
-        {"id": int(candidate_id)},
+        "WHERE id = %(id)s AND claimed_by = %(worker_id)s",
+        {"id": int(candidate_id), "worker_id": worker_id},
     )
 
 
