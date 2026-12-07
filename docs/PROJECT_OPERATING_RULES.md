@@ -36,8 +36,11 @@ account, host, credential или key path. Запрещено пробовать
 
 Canonical GitHub repository:
 `https://github.com/wanga1712/construction-opportunity-intelligence`.
-Это монорепозиторий; CRM project расположен в `crm_streamlit/`, а document
-runtime — в `tender_documents_research/`. Нельзя считать отдельную историю
+Это монорепозиторий: CRM-модули находятся непосредственно в tracked-пути
+`src/services/commercial_routing_v3/`; production runtime S13 — `/opt/CRM_Streamlit`.
+Префикс `crm_streamlit/` не является каноническим путём для этих модулей
+в текущем monorepo. Document runtime — в `tender_documents_research/`.
+Нельзя считать отдельную историю
 S13 `/opt/CRM_Streamlit` той же Git history или напрямую merge/push её в
 GitHub `main`: histories фактически не связаны. Сначала работать через
 monorepo checkout и явно сопоставлять нужный subtree.
