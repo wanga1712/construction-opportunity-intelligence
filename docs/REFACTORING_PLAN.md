@@ -11,6 +11,10 @@
 - Размер рабочего Python-модуля: до 300 строк — желательно; 300–450 допустимо при цельности; свыше 450 требуется записанное объяснение или декомпозиция.
 - Изменение поведения сначала фиксируется тестом или явно записанным ожидаемым результатом.
 
+## CURRENT WIP (2026-12-13)
+
+**WIP-8.1 DeepSeek primary qualification - [!] BLOCKED BEFORE RUNTIME SWITCH.** Added a strict offline v2 adapter and replay script in the isolated branch. Replayed all 484 saved WIP-7.13 responses: 484 contract-valid, Gate PASS 384 / REVIEW 98 / INVALID 2, JSON normalization NONE 76 / single Markdown fence 408, no answer mismatches or replay errors. Four focused unittests and compilation passed. Runtime switch and canary remain blocked: the active runner Qwen call also feeds commercial V3 and must remain; the tested WIP-7.13 Gonka transport and a semantically valid append-only persistence target are not available in this checkout, and no isolated canary environment is identified. No production, CRM database, runner, or V3 changes were made. Do not mark ready to switch until transport, persistence, and isolated canary are implemented and verified.
+
 ## P0 INCIDENT — CRM-V3 PRODUCTION RECOVERY — 2026-11-23
 
 **CRM-V3-P0-RECOVERY-PLAN-REGISTRATION** — `[!]` **P0 / ACCEPTANCE BLOCKED**.
