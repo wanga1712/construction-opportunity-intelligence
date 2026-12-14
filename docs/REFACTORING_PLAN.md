@@ -13,6 +13,10 @@
 
 ## CURRENT WIP (2026-12-14)
 
+**WIP-8.3 — [x] isolated S13 PostgreSQL acceptance complete; awaiting user acceptance.** Real PostgreSQL with the complete existing S13 schema: 484 saved results, 482 SUCCESS and two original INVALID/FAILED retained, second pass 484 cached, zero provider calls or repeated-result changes. History, durable reservation, advisory locks and legacy current-row isolation passed. Fixed integer rules_version and bounded prompt_version compatibility; retained full prompt hash and physical canonical identity in JSON. Ten focused worker tests passed. No production writes, migrations, runner changes or queue activity. Controlled fact-change and disconnected-PENDING probes add two primary rows outside the 484 cohort. See `docs/WIP_8_3_POSTGRESQL_ACCEPTANCE.md` and its JSON evidence. No next stage is authorized.
+
+## PRIOR WIP-8.2
+
 **WIP-8.2 — [x] primary clustering and medal persistence implementation complete; production cutover is a separate stage.**
 
 Added an opt-in DeepSeek branch before legacy Qwen/category processing, read-only canonical input assembly, and namespaced append-only storage using the existing assessment journal. S13 isolated replay retained all 484 qualifications and medals (10/156/41/277), with zero cluster/medal differences and 484 cached on a second pass. Ten focused tests passed on Windows and S13. Current-date input assembly passed against read-only CRM. No new model requests, production writes, migrations or service changes. PostgreSQL write integration remains unexecuted. The existing DIRECT_SUPPLY +4 belongs to category scoring; v2 has no numeric score and an approved procurement-medal conversion was not found. User decision (2026-12-14): no numeric priority or medal conversion belongs to primary qualification; original and final medals remain identical, adjustments stay empty, and direct-supply advantage is reserved for separate commercial ranking. The missing-rule blocker is removed. No invented adjustment is applied. See `docs/WIP_8_2_IMPLEMENTATION_REPORT.md`. Next stage and production cutover remain unauthorized.

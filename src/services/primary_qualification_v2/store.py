@@ -46,6 +46,10 @@ class AssessmentStore:
         # Store exact input before issuing a paid request. PENDING after a crash
         # requires explicit reconciliation; it must not cause another API call.
         data = dict(scope=SCOPE, technical_status="PENDING", source=source,
+                    prompt_sha256=PROMPT_SHA,
+                    canonical_identity=dict(procurement_id=row["id"],
+                                            source_table=row["source_table"],
+                                            source_id=str(row["source_id"])),
                     source_table=row["source_table"], source_id=str(row["source_id"]))
         with self.conn.cursor() as cur:
             cur.execute("""INSERT INTO procurement_ai_assessments
@@ -56,7 +60,9 @@ class AssessmentStore:
                        'PENDING', %s, %s, %s, %s, %s::jsonb, now()
                 FROM procurement_ai_assessments WHERE procurement_id=%s
                 RETURNING id""",
-                        (row["id"], fingerprint, MODEL, PROMPT_SHA, SCOPE,
+                        # S13 uses varchar(50) for prompt_version and integer rules_version.
+                        # Full prompt hash and scope remain in normalized_result.
+                        (row["id"], fingerprint, MODEL, "primary.v2:" + PROMPT_SHA[:32], 2,
                          json.dumps(data, default=str), row["id"]))
             assessment_id = scalar(cur.fetchone())
         self.conn.commit()
@@ -66,7 +72,7 @@ class AssessmentStore:
         data = dict(projection, source=source)
         with self.conn.cursor() as cur:
             cur.execute("""UPDATE procurement_ai_assessments
-                SET status=%s, normalized_result=%s::jsonb, completed_at=now(),
+                SET status=%s, normalized_result=normalized_result || %s::jsonb, completed_at=now(),
                     error_message=%s
                 WHERE id=%s AND status='PENDING'
                   AND normalized_result->>'scope'=%s""",
