@@ -1503,6 +1503,15 @@ def run_live(
 ) -> Dict[str, Any]:
     from src.services.commercial_routing_v3.processing_lease import reclaim_stale_running
 
+    backend = os.environ.get("PRIMARY_QUALIFICATION_BACKEND", "legacy")
+    if backend == "deepseek_v2":
+        if group_name or produce_s13_queue or force_reassess:
+            raise ValueError("DeepSeek primary mode does not dispatch categories, documents or forced retries")
+        from src.services.primary_qualification_v2.worker import run_primary_batch
+        return run_primary_batch(crm_db._connection, limit, procurement_id)
+    if backend != "legacy":
+        raise ValueError("Unknown PRIMARY_QUALIFICATION_BACKEND")
+
     if not qwen_candidate_inference_enabled():
         logger.warning("MODEL_V0 freeze: Qwen candidate inference disabled")
         return {"success": 0, "failed": 0, "frozen": True, "qwen_inference": False}
@@ -1641,6 +1650,9 @@ def main():
         help="Safety ceiling for --drain (seconds). Exit 0 so timer can resume quickly.",
     )
     args = parser.parse_args()
+
+    if args.drain and os.environ.get("PRIMARY_QUALIFICATION_BACKEND") == "deepseek_v2":
+        parser.error("DeepSeek primary uses bounded --limit batches; legacy category --drain is disabled")
 
     from src.services.db_bootstrap import connect_databases
     _r, tender_db, crm_db, warn = connect_databases()

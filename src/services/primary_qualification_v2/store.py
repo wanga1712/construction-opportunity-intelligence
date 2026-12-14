@@ -1,0 +1,79 @@
+"""Namespaced append-only primary history in the existing assessment journal."""
+import json
+from contextlib import contextmanager
+
+from .projection import SCOPE, PROMPT_SHA
+from .gonka_client import MODEL
+
+
+def scalar(row):
+    return next(iter(row.values())) if isinstance(row, dict) else row[0]
+
+
+class AssessmentStore:
+    def __init__(self, connection):
+        self.conn = connection
+
+    @contextmanager
+    def lock(self, procurement_id):
+        # Session lock survives commits, not process death. Never hold a DB
+        # transaction open during inference. Shared with other primary workers.
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(821, %s)", (procurement_id,))
+            acquired = scalar(cur.fetchone())
+        self.conn.commit()
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                self.conn.rollback()
+                with self.conn.cursor() as cur:
+                    cur.execute("SELECT pg_advisory_unlock(821, %s)", (procurement_id,))
+                self.conn.commit()
+
+    def exists(self, procurement_id, fingerprint):
+        with self.conn.cursor() as cur:
+            cur.execute("""SELECT id FROM procurement_ai_assessments
+                WHERE procurement_id=%s AND input_fingerprint=%s
+                AND normalized_result->>'scope'=%s LIMIT 1""",
+                        (procurement_id, fingerprint, SCOPE))
+            found = cur.fetchone() is not None
+        self.conn.commit()
+        return found
+
+    def reserve(self, row, fingerprint, source):
+        # is_current FALSE deliberately leaves legacy/category decisions intact.
+        # Store exact input before issuing a paid request. PENDING after a crash
+        # requires explicit reconciliation; it must not cause another API call.
+        data = dict(scope=SCOPE, technical_status="PENDING", source=source,
+                    source_table=row["source_table"], source_id=str(row["source_id"]))
+        with self.conn.cursor() as cur:
+            cur.execute("""INSERT INTO procurement_ai_assessments
+                (authoritative_id, procurement_id, assessment_version, is_current,
+                 status, input_fingerprint, model_version, prompt_version,
+                 rules_version, normalized_result, started_at)
+                SELECT 0, %s, coalesce(max(assessment_version),0)+1, FALSE,
+                       'PENDING', %s, %s, %s, %s, %s::jsonb, now()
+                FROM procurement_ai_assessments WHERE procurement_id=%s
+                RETURNING id""",
+                        (row["id"], fingerprint, MODEL, PROMPT_SHA, SCOPE,
+                         json.dumps(data, default=str), row["id"]))
+            assessment_id = scalar(cur.fetchone())
+        self.conn.commit()
+        return assessment_id
+
+    def finish(self, assessment_id, projection, source):
+        data = dict(projection, source=source)
+        with self.conn.cursor() as cur:
+            cur.execute("""UPDATE procurement_ai_assessments
+                SET status=%s, normalized_result=%s::jsonb, completed_at=now(),
+                    error_message=%s
+                WHERE id=%s AND status='PENDING'
+                  AND normalized_result->>'scope'=%s""",
+                        ("SUCCESS" if projection["accepted"] else "FAILED",
+                         json.dumps(data, default=str),
+                         projection["raw_result"].get("validation_error"),
+                         assessment_id, SCOPE))
+            if cur.rowcount != 1:
+                raise RuntimeError("primary assessment reservation was not updated")
+        self.conn.commit()

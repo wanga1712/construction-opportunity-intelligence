@@ -11,7 +11,13 @@
 - Размер рабочего Python-модуля: до 300 строк — желательно; 300–450 допустимо при цельности; свыше 450 требуется записанное объяснение или декомпозиция.
 - Изменение поведения сначала фиксируется тестом или явно записанным ожидаемым результатом.
 
-## CURRENT WIP (2026-12-13)
+## CURRENT WIP (2026-12-14)
+
+**WIP-8.2 — [~] primary-only runtime integration implemented; acceptance blocked on approved procurement priority rule.**
+
+Added an opt-in DeepSeek branch before legacy Qwen/category processing, read-only canonical input assembly, and namespaced append-only storage using the existing assessment journal. S13 isolated replay retained all 484 qualifications and medals (10/156/41/277), with zero cluster/medal differences and 484 cached on a second pass. Ten focused tests passed on Windows and S13. Current-date input assembly passed against read-only CRM. No new model requests, production writes, migrations or service changes. PostgreSQL write integration remains unexecuted. The existing DIRECT_SUPPLY +4 belongs to category scoring; v2 has no numeric score and an approved procurement-medal conversion was not found. No invented adjustment is applied. See `docs/WIP_8_2_IMPLEMENTATION_REPORT.md`. Next stage and production cutover remain unauthorized.
+
+## PRIOR WIP (2026-12-13)
 
 **WIP-8.1 DeepSeek primary qualification - [~] RUNTIME ADAPTER AND CANARY VERIFIED; PRODUCTION HOOK NOT SWITCHED.**
 

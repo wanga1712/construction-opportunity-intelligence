@@ -1,0 +1,131 @@
+"""Integration seams only: reuse the already verified v2 transport and parser."""
+import copy
+import unittest
+from contextlib import contextmanager
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
+
+from src.services.primary_qualification_v2.projection import canonical_fingerprint, project_result
+from src.services.primary_qualification_v2.worker import process_candidate
+from src.services.primary_qualification_v2.store import AssessmentStore
+
+
+class MemoryStore:
+    def __init__(self):
+        self.records = {}
+        self.available = True
+
+    @contextmanager
+    def lock(self, procurement_id):
+        yield self.available
+
+    def exists(self, procurement_id, fingerprint):
+        return (procurement_id, fingerprint) in self.records
+
+    def reserve(self, row, fingerprint, source):
+        key = (row["id"], fingerprint)
+        self.records[key] = dict(source=copy.deepcopy(source), status="PENDING")
+        return key
+
+    def finish(self, key, projection, source):
+        self.records[key].update(projection=projection, status="FINISHED")
+
+
+def fixture_result(medal="WOOD", gate="PASS"):
+    return dict(status="VALIDATED", source_table="reestr_contract_44_fz", source_id="7",
+                assessed_at="2026-12-09", quality_gate=dict(quality_status=gate),
+                qualification=dict(preliminary_medal=medal, procurement_character="DIRECT_SUPPLY",
+                                   work_type="GOODS_SUPPLY", object_classification=dict(sector="OTHER", type="equipment")))
+
+
+class WorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.row = dict(id=19, source_id=7, source_table="reestr_contract_44_fz", auction_name="Supply")
+        self.source = dict(procurement=dict(assessed_at="2026-12-09"))
+        self.store = MemoryStore()
+        self.builder = Mock(return_value=self.source)
+        self.qualifier = Mock(return_value=fixture_result())
+
+    def run_one(self):
+        return process_candidate(self.row, self.store, self.builder, self.qualifier)
+
+    def test_unchanged_sync_is_cached_before_input_or_api(self):
+        self.assertEqual(self.run_one(), "success")
+        self.row["updated_at"] = "later"
+        self.assertEqual(self.run_one(), "cached")
+        self.qualifier.assert_called_once()
+        self.builder.assert_called_once()
+
+    def test_changed_source_creates_separate_history(self):
+        self.run_one()
+        self.row["auction_name"] = "Changed supply"
+        self.run_one()
+        self.assertEqual(len(self.store.records), 2)
+
+    def test_provider_error_is_preserved_and_not_retried(self):
+        self.qualifier.side_effect = RuntimeError("provider unavailable")
+        self.assertEqual(self.run_one(), "failed")
+        self.assertEqual(self.run_one(), "cached")
+        p = next(iter(self.store.records.values()))["projection"]
+        self.assertEqual(p["technical_status"], "RUNTIME_ERROR")
+        self.assertIsNone(p["final_preliminary_medal"])
+
+    def test_pending_crash_does_not_repeat_paid_call(self):
+        self.store.reserve(self.row, canonical_fingerprint(self.row), self.source)
+        self.assertEqual(self.run_one(), "cached")
+        self.qualifier.assert_not_called()
+
+    def test_busy_worker_does_not_call_model(self):
+        self.store.available = False
+        self.assertEqual(self.run_one(), "busy")
+        self.qualifier.assert_not_called()
+
+    def test_wood_and_review_are_retained_without_adjustment(self):
+        for gate in ("PASS", "REVIEW"):
+            raw = fixture_result(gate=gate)
+            before = copy.deepcopy(raw)
+            p = project_result(raw, 19)
+            self.assertTrue(p["accepted"])
+            self.assertEqual(p["original_medal"], "WOOD")
+            self.assertEqual(p["final_preliminary_medal"], "WOOD")
+            self.assertEqual(p["adjustments"], [])
+            self.assertEqual(raw, before)
+
+    def test_gate_invalid_does_not_confirm_or_erase_model_medal(self):
+        p = project_result(fixture_result("GOLD", "INVALID"), 19)
+        self.assertFalse(p["accepted"])
+        self.assertEqual(p["original_medal"], "GOLD")
+
+    def test_reservation_precedes_paid_call(self):
+        def qualify(source):
+            self.assertEqual(next(iter(self.store.records.values()))["status"], "PENDING")
+            return fixture_result()
+        self.qualifier.side_effect = qualify
+        self.run_one()
+
+    def test_new_mode_bypasses_qwen_and_category_dispatch(self):
+        from src.services import crm_ai_assessment_runner as runner
+        with patch.dict("os.environ", PRIMARY_QUALIFICATION_BACKEND="deepseek_v2"), \
+             patch.object(runner, "qwen_candidate_inference_enabled", side_effect=AssertionError("Qwen called")), \
+             patch("src.services.primary_qualification_v2.worker.run_primary_batch", return_value={"success": 1}) as batch:
+            result = runner.run_live(None, SimpleNamespace(_connection="isolated"), limit=1)
+            self.assertEqual(result, {"success": 1})
+            batch.assert_called_once_with("isolated", 1, None)
+            with self.assertRaises(ValueError):
+                runner.run_live(None, None, produce_s13_queue=True)
+
+    def test_store_keeps_legacy_current_and_category_fields_untouched(self):
+        conn = MagicMock()
+        cur = conn.cursor.return_value.__enter__.return_value
+        cur.fetchone.return_value = (42,)
+        store = AssessmentStore(conn)
+        store.reserve(self.row, "fingerprint", self.source)
+        sql, params = cur.execute.call_args.args
+        self.assertIn("FALSE", sql)
+        self.assertNotIn("proposed_level", sql)
+        self.assertNotIn("UPDATE crm_procurements", sql)
+        self.assertIn('"scope": "primary_qualification.v2"', params[-2])
+
+
+if __name__ == "__main__":
+    unittest.main()
