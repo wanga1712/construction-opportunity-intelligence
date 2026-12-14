@@ -11,7 +11,26 @@
 - Размер рабочего Python-модуля: до 300 строк — желательно; 300–450 допустимо при цельности; свыше 450 требуется записанное объяснение или декомпозиция.
 - Изменение поведения сначала фиксируется тестом или явно записанным ожидаемым результатом.
 
-## CURRENT WIP (2026-12-14)
+## CURRENT WIP-GIT-01 (2026-12-14)
+
+**[x] S13 checkout recovered; original WIP-8.3 published with verified matching full SHA.**
+Original WIP-8.3 imported with complete history and unchanged SHA.
+Acceptance not repeated; production unchanged; WIP-8.4 not started. WIP-GIT-01 closure requires verified push of this descendant commit; final SHA evidence is returned after publication.
+
+
+# Mandatory S13 development workflow (WIP-GIT-01)
+
+- All construction-opportunity-intelligence development and source edits run on S13 under Linux.
+- Windows is exclusively a connection client. Creating project checkouts, worktrees or working copies on Windows is prohibited. Existing Windows copies are recovery archives only.
+- Canonical development checkout: `/opt/construction-opportunity-intelligence`.
+- Production `/opt/CRM_Streamlit` and isolated staging `/opt/CRM_Streamlit_wip34_s2` are separate from development.
+- Canonical GitHub: `https://github.com/wanga1712/construction-opportunity-intelligence.git`.
+- Every completed WIP must be committed and pushed from S13. After push, verify the full remote branch SHA with `git ls-remote` against the local SHA.
+- A local commit without a verified push is not a completed WIP.
+- Never silently switch repository or working directory: announce the target path, branch and reason before switching.
+- If write access is unavailable, report the WIP as incomplete; do not publish to another repository.
+
+## PRIOR WIP-8.3 (2026-12-14)
 
 **WIP-8.3 — [x] isolated S13 PostgreSQL acceptance complete; awaiting user acceptance.** Real PostgreSQL with the complete existing S13 schema: 484 saved results, 482 SUCCESS and two original INVALID/FAILED retained, second pass 484 cached, zero provider calls or repeated-result changes. History, durable reservation, advisory locks and legacy current-row isolation passed. Fixed integer rules_version and bounded prompt_version compatibility; retained full prompt hash and physical canonical identity in JSON. Ten focused worker tests passed. No production writes, migrations, runner changes or queue activity. Controlled fact-change and disconnected-PENDING probes add two primary rows outside the 484 cohort. See `docs/WIP_8_3_POSTGRESQL_ACCEPTANCE.md` and its JSON evidence. No next stage is authorized.
 
