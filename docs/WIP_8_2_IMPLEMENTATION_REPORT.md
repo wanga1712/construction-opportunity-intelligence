@@ -1,6 +1,6 @@
 # WIP-8.2 implementation — 2026-12-14
 
-Status: primary-only integration implemented in branch `wip/wip-8.2-primary-clusters`, based on `91d215cf522d214ba16a350cc7152abb8f1d789b`. Acceptance is blocked on the approved procurement priority/medal adjustment rule. Production is unchanged and the runner was not started.
+Status: primary-only integration implemented in branch `wip/wip-8.2-primary-clusters`, based on `91d215cf522d214ba16a350cc7152abb8f1d789b`. Primary clustering and medal persistence implementation is complete. User acceptance explicitly excludes numeric priority and medal recalculation from primary qualification. Production is unchanged and the runner was not started.
 
 ## Runtime and changed functions
 
@@ -48,12 +48,14 @@ Replay input SHA-256: `2f3baf91c7121d3169f1a4f3cc27b94438f9f9d04ec495cbdc5b35fef
 
 Private replay inputs and per-procurement outputs remain on S13 under `/opt/CRM_Streamlit_wip34_s2/primary_qualification_staging/diagnostics/wip8_2/`; isolated code is in `code/`, replay results in `replay_s13_1/`. They are not committed. `scripts/replay_wip82_primary.py INPUT_JSON NEW_OUTPUT_DIR` reproduces the worker replay without a provider call.
 
-## Priority adjustment blocker and cutover
+## Accepted medal policy and separate production cutover
 
 The deployed `commercial_routing_v3/candidate_scoring.py` contains a DIRECT_SUPPLY bonus of **+4.0**, reason `direct_supply_shorter_commercial_cycle`. It applies to category opportunity scoring. The approved v2 response contains a medal enum, without a numeric base score. No approved procurement-level score/medal conversion was established from the checked sources. Applying this category bonus to procurement medals would invent a new rule.
 
-Consequently `commercial_priority=null`, `adjustments=[]`, `priority_status=BLOCKED_APPROVED_PROCUREMENT_RULE_MISSING`; original and final medals stay identical. This requirement is incomplete pending the authoritative approved rule. No claim is made that the coefficient is implemented.
+Consequently `commercial_priority=null`, `adjustments=[]`, `priority_status=NOT_APPLICABLE_PRIMARY_QUALIFICATION`; original and final medals stay identical. User decision on 2026-12-14 confirms this is the intended completed behavior: original_medal equals the DeepSeek preliminary_medal, final_preliminary_medal equals original_medal, and no numeric priority is calculated. Direct-supply advantage belongs to separate commercial ranking and never changes the primary medal. The V3 +4 bonus is not applied. The missing conversion rule is not a WIP-8.2 blocker.
 
-Before production acceptance: resolve this rule and the two analyst Gate exceptions explicitly; verify PostgreSQL persistence in an authorized isolated database; review consumers of the namespaced assessment history; deploy matching modules with configured endpoint/key/durable result directory; select `PRIMARY_QUALIFICATION_BACKEND=deepseek_v2` and a bounded `--limit` invocation in a separately authorized cutover. The existing production wrapper must not be started unchanged with legacy drain/category options. Rollback selects `legacy` without deleting primary history.
+Primary implementation is accepted as complete; production cutover remains a separate stage. Before production acceptance: resolve the two analyst Gate exceptions explicitly; verify PostgreSQL persistence in an authorized isolated database; review consumers of the namespaced assessment history; deploy matching modules with configured endpoint/key/durable result directory; select `PRIMARY_QUALIFICATION_BACKEND=deepseek_v2` and a bounded `--limit` invocation in a separately authorized cutover. The existing production wrapper must not be started unchanged with legacy drain/category options. Rollback selects `legacy` without deleting primary history.
 
 No production deployment, DB writes, schema changes, checkpoint modifications, service activation, document queue changes, S7 changes or paid canary were performed in WIP-8.2.
+
+Decision record: original replay artifacts and assessment history are preserved unchanged. The replay script now emits the accepted non-applicable priority status for future runs; no replay, model request, queue, normalizer, category or S7 change is needed for this decision.

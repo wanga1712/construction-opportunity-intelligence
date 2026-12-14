@@ -81,7 +81,7 @@ def replay(bundle, output):
                   first_pass=dict(first), second_pass=dict(second), medals=dict(medals),
                   scenarios=dict(scenarios), original_quality_gate=dict(gates),
                   assessment_date="2026-12-09", crm_writes=0, cluster_mismatches=0,
-                  medal_mismatches=0, priority_status="BLOCKED_APPROVED_PROCUREMENT_RULE_MISSING",
+                  medal_mismatches=0, priority_status="NOT_APPLICABLE_PRIMARY_QUALIFICATION",
                   persistence="isolated SQLite replay double; production PostgreSQL write not executed")
     (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     (output / "results484.json").write_text(json.dumps(projections, ensure_ascii=False, indent=2), encoding="utf-8")

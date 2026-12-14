@@ -54,8 +54,8 @@ def project_result(result, procurement_id):
         "final_preliminary_medal": q.get("preliminary_medal"),
         "commercial_priority": None,
         "adjustments": [],
-        "priority_status": "BLOCKED_APPROVED_PROCUREMENT_RULE_MISSING",
-        "priority_reason": "V3 +4 applies to category scores; v2 has no numeric score or approved procurement-medal conversion.",
+        "priority_status": "NOT_APPLICABLE_PRIMARY_QUALIFICATION",
+        "priority_reason": "Primary qualification preserves the model medal; numeric priority and direct-supply advantage belong to separate commercial ranking.",
         "quality_gate": gate,
         "raw_result": raw,
     }
