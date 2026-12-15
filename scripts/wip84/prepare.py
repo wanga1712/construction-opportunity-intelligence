@@ -1,6 +1,6 @@
 """Populate only the fixed cohort through existing planning and queue writers."""
 import collections
-import datetime
+from historical_priority import compute_historical_priority
 import json
 import shutil
 import time
@@ -17,7 +17,7 @@ def main():
     from src.services.commercial_routing_v3.reconciliation_queue_writer import write_queue_plan
     from document_processor.backends.state_repository import S13V2StateRepository
     original_priority = qp.compute_queue_priority_v2
-    qp.compute_queue_priority_v2 = lambda **kw: original_priority(**kw, as_of=datetime.date(2026, 12, 3))
+    qp.compute_queue_priority_v2 = lambda **kw: compute_historical_priority(original_priority, **kw)
     start = time.monotonic()
     conn = psycopg2.connect(**iso)
     with conn.cursor() as cur:

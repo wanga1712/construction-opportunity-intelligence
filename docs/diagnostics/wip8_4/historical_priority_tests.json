@@ -1,0 +1,43 @@
+{
+  "status": "PASS",
+  "missing_status_cases": [
+    {
+      "track": "DIRECT_SUPPLY",
+      "end_date": "2026-12-02",
+      "lifecycle": "UNKNOWN",
+      "reason": "HISTORICAL_LIFECYCLE_EVIDENCE_MISSING"
+    },
+    {
+      "track": "DIRECT_SUPPLY",
+      "end_date": "2026-12-22",
+      "lifecycle": "UNKNOWN",
+      "reason": "HISTORICAL_LIFECYCLE_EVIDENCE_MISSING"
+    },
+    {
+      "track": "EMBEDDED_MATERIAL",
+      "end_date": "2026-12-02",
+      "lifecycle": "UNKNOWN",
+      "reason": "HISTORICAL_LIFECYCLE_EVIDENCE_MISSING"
+    },
+    {
+      "track": "EMBEDDED_MATERIAL",
+      "end_date": "2026-12-22",
+      "lifecycle": "UNKNOWN",
+      "reason": "HISTORICAL_LIFECYCLE_EVIDENCE_MISSING"
+    },
+    {
+      "track": "DESIGN",
+      "end_date": "2026-12-02",
+      "lifecycle": "UNKNOWN",
+      "reason": "HISTORICAL_LIFECYCLE_EVIDENCE_MISSING"
+    },
+    {
+      "track": "DESIGN",
+      "end_date": "2026-12-22",
+      "lifecycle": "UNKNOWN",
+      "reason": "HISTORICAL_LIFECYCLE_EVIDENCE_MISSING"
+    }
+  ],
+  "known_status_preserved": true,
+  "existing_queue_updated": false
+}

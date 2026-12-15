@@ -1,0 +1,16 @@
+{
+  "queue_counts": {
+    "NO_LINKS": 23,
+    "PENDING": 2,
+    "PRE_RESEARCH_WAITING": 410,
+    "SKIPPED_NOT_TARGET": 49
+  },
+  "lifecycle_counts": {
+    "UNKNOWN": 484
+  },
+  "original_275_rows_identical": true,
+  "original_7_files_identical": true,
+  "runtime_sha256": "ab6083040b8dcbb6a86a86d2d99890e5d154fa724f9ed570554cdcf9b4bf5f46",
+  "worker_state": "inactive",
+  "network_blocker_preserved": true
+}

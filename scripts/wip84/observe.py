@@ -2,6 +2,7 @@
 import functools
 import hashlib
 import time
+import threading
 from context import ART, STOP_NETWORK, event
 
 
@@ -28,8 +29,41 @@ def timed(obj, name, stage):
     setattr(obj, name, call)
 
 
-def install_http(http):
+def install_http(http, canary=False):
     from document_processor.eis_rate_limit_guard import EisRateLimitBlocked, EisGuardUnavailable
+    transport_lock = threading.Lock()
+    starts = []
+    def actual_request(transport, prepared, **kwargs):
+        method, url = prepared.method, prepared.url
+        # Observe the native transport boundary; never sleep or grant slots here.
+        with transport_lock:
+            now = time.monotonic()
+            gap = now - starts[-1] if starts else None
+            if canary and len(starts) >= 3:
+                event('canary_transport_budget_reached', requests=len(starts))
+                raise EisRateLimitBlocked()
+            if STOP_NETWORK.is_set():
+                raise EisRateLimitBlocked()
+            if gap is not None and gap < 5.0:
+                STOP_NETWORK.set()
+                event('http_start_interval_violation', gap_seconds=gap)
+                raise EisRateLimitBlocked()
+            starts.append(now)
+            event('http_transport_start', monotonic=now, gap_seconds=gap,
+                  method=method, url_sha256=hashlib.sha256(url.encode()).hexdigest())
+        response = transport(prepared, **kwargs)
+        event('http_transport_finish', status=response.status_code,
+              url_sha256=hashlib.sha256(url.encode()).hexdigest())
+        if response.status_code in (403, 429):
+            STOP_NETWORK.set()
+            raise EisRateLimitBlocked()
+        return response
+    for adapter in set(http.session.adapters.values()):
+        assert adapter.max_retries.total == 0, 'Unobserved transport retries are forbidden'
+        original_send = adapter.send
+        def send(prepared, _send=original_send, **kwargs):
+            return actual_request(_send, prepared, **kwargs)
+        adapter.send = send
     original = http._request
     def request(method, url, **kwargs):
         if STOP_NETWORK.is_set():

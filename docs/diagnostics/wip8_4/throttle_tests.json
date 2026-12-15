@@ -1,0 +1,68 @@
+{
+  "production_writes": 0,
+  "http_requests": 0,
+  "tests": {
+    "six_workers_and_error_release": {
+      "observed_admission_gaps_seconds": [
+        5.004243423994922,
+        5.000702607001585,
+        5.003795844000706,
+        4.999273651999829,
+        5.000013823002519
+      ],
+      "database_start_gaps_seconds": [
+        5.000851,
+        5.000608,
+        5.002091,
+        5.000672,
+        5.000691
+      ],
+      "starts": [
+        [
+          42908.385932014,
+          "2026-12-15T13:07:10.412309+03:00"
+        ],
+        [
+          42913.390175438,
+          "2026-12-15T13:07:15.413160+03:00"
+        ],
+        [
+          42918.390878045,
+          "2026-12-15T13:07:20.413768+03:00"
+        ],
+        [
+          42923.394673889,
+          "2026-12-15T13:07:25.415859+03:00"
+        ],
+        [
+          42928.393947541,
+          "2026-12-15T13:07:30.416531+03:00"
+        ],
+        [
+          42933.393961364,
+          "2026-12-15T13:07:35.417222+03:00"
+        ]
+      ]
+    },
+    "advisory_wait": "PASS",
+    "row_wait": "PASS",
+    "slots_wait": "PASS",
+    "throttle_error_release": "PASS",
+    "unavailable_direct_proxy_retries": "PASS",
+    "direct_proxy_repeated_transport_starts": {
+      "status": "FAIL",
+      "network": false,
+      "starts": 3,
+      "gaps_seconds": [
+        4.989709569999832,
+        5.003224501997465
+      ],
+      "evidence": "throttle-tests-final.log assertion"
+    }
+  },
+  "status": "FAIL",
+  "error": "AssertionError",
+  "elapsed_seconds": 55.17322613100259,
+  "original_sha256": "e0c9a56aee219509843ac0e8720d43384ec51de4bddd06a66e91c6ef4af78534",
+  "candidate_sha256": "ab6083040b8dcbb6a86a86d2d99890e5d154fa724f9ed570554cdcf9b4bf5f46"
+}

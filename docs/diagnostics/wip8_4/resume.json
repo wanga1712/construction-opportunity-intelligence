@@ -1,0 +1,10 @@
+{
+  "metadata_rows_updated": 484,
+  "non_lifecycle_fields_unchanged": true,
+  "resumed_queue_ids": [
+    312
+  ],
+  "structured_rows_preserved": 275,
+  "lifecycle_policy": "UNKNOWN_WITHOUT_AWARD_OR_SOURCE_STATUS",
+  "production_classifier_changed": false
+}

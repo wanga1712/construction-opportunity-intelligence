@@ -1,0 +1,7 @@
+{
+  "reproduction": "CONFIRMED",
+  "safety_requirement": "FAIL",
+  "network_requests": 0,
+  "actual_mock_transport_gap_seconds": 0.06722205100231804,
+  "explanation": "Delay after throttle commit does not reserve the eventual HTTP start"
+}

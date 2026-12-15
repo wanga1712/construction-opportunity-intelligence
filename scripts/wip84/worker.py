@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import time
+import sys
 from pathlib import Path
 from context import ART, GEN, ROOT, STOP_NETWORK, event, initialize
 from observe import install_http, install_raw_extraction, timed
@@ -66,7 +67,8 @@ def main():
     daemon.s13_pipeline = pipeline_module.S13V2Pipeline(daemon.parser_factory,
         daemon.downloader, daemon.logger, daemon.maintenance.over_memory_limit)
     daemon.s13_persistence = S13V2TaskPersistenceService(daemon.db, pipeline_generation=GEN)
-    install_http(daemon.downloader.http_client)
+    canary = '--canary' in sys.argv
+    install_http(daemon.downloader.http_client, canary=canary)
     timed(daemon.s13_backend.queue, 'claim_batch', 'claim')
     timed(daemon.downloader.archive_extractor, 'extract_recursive', 'unpack')
     timed(daemon.pipeline, 'prefetch_task', 'download_and_unpack')
@@ -118,6 +120,21 @@ def main():
             'BYPASS_PROXY_FOR_LARGE_FILES', 'DIRECT_DOWNLOAD_TIMEOUT', 'HTTP_429_RETRIES']
     event('run_started', effective={k: os.getenv(k) for k in keys},
           shared_coordination_db=prod['dbname'], data_db=iso['dbname'])
+    if canary:
+        tasks = daemon.s13_backend.queue.claim_batch(worker_id=daemon.worker_id,
+            batch_size=daemon.batch_size,
+            queue_lanes=[x.strip() for x in os.environ.get('QUEUE_LANES', '').split(',') if x.strip()] or None)
+        assert len(tasks) == 1, 'Canary requires one native claim'
+        task = tasks[0]
+        try:
+            daemon.pipeline.prefetch_task(task['id'], task['contract_reg_number'],
+                task['table_source'], procurement_id=task['procurement_id'],
+                source_id=task.get('source_id'),
+                selected_source_document_ids=task.get('selected_source_document_ids'))
+        finally:
+            daemon.s13_backend.queue.mark_pending(task['id'], 'WIP84_CANARY_NATIVE_RESUME')
+            event('canary_prefetch_finished', queue_id=task['id'], stopped=STOP_NETWORK.is_set())
+        return
     daemon.run_forever()
 
 

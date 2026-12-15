@@ -1,5 +1,9 @@
 # WIP-8.4 — фактический прогон исторической когорты
 
+Current status: **BLOCKED / INCOMPLETE**. This document retains the initial run below. The subsequently approved two-SQL runtime patch is installed; direct canary passed, but extended testing found unsafe actual HTTP-start spacing. See [current report](WIP_8_4_SHARED_THROTTLE_RESUME.md). Worker remains inactive. Historical lifecycle was repaired only in isolation; task 312 is now PENDING.
+
+## Initial run snapshot (superseded where noted above)
+
 Статус: **BLOCKED / INCOMPLETE**, 15.12.2026. Прогон начат, но не завершён: существующий общий throttle допускает интервалы меньше согласованных 5 секунд. Экспериментальный worker остановлен; production-код, сервисы и очереди не переключались. Для продолжения необходимо отдельное согласование исправления общего production runtime, затем проверка исправления. Повторять квалификацию или PostgreSQL acceptance не требуется.
 
 ## Контур и границы

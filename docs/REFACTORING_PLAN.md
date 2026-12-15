@@ -13,9 +13,9 @@
 
 ## CURRENT WIP-8.4 (2026-12-15)
 
-**[!] BLOCKED / INCOMPLETE: native historical cohort document pipeline.**
-All 484 identities queued; one GOLD claimed, seven HTTP 200 downloads, 275 raw rows. Worker stopped after shared native throttle permitted starts 0.468/0.656 seconds apart with effective 5-second spacing. Minimal clock_timestamp fix prepared in canonical sources, NOT deployed. No continuation until shared runtime correction is authorized and verified. See `../WIP_8_4_LIVE_COHORT_PIPELINE.md`.
-Expected: account for all saved 484 identities and unchanged medals/Gates; native weighted claim, effective production limits, existing download/parser/raw-estimate writers; record actual timings, cache/download bytes, claim order and discrepancies. No category scoring, normalizer, AI calls, acceptance replay, production deployment or schema changes.
+**[!] BLOCKED: actual HTTP-start spacing remains unsafe after approved two-SQL runtime patch.**
+PostgreSQL lock/slot/fail-closed checks passed, but direct/proxy mock HTTP starts included a 4.989710-second gap; deterministic post-admission delay reproduced 0.067222 seconds. Direct live canary passed (5.002117 seconds); full safety acceptance failed. Previously active consumers restored; experimental worker inactive with blocker retained. Historical lifecycle UNKNOWN for all 484 isolated records; original 7 files and 275 rows unchanged; native targeted resume recovered queue 312 to PENDING without processing. Additional runtime correction exceeds the two SQL replacements approved. See `../WIP_8_4_SHARED_THROTTLE_RESUME.md`.
+Expected: account for all saved 484 identities and unchanged medals/Gates; native weighted claim, effective production limits, existing download/parser/raw-estimate writers; record actual timings, cache/download bytes, claim order and discrepancies. No category scoring, normalizer, AI calls, acceptance replay or schema changes. Production deployment is limited to the approved two-token shared throttle correction.
 
 ## PRIOR WIP-GIT-01 (2026-12-14)
 

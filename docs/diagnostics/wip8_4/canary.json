@@ -1,0 +1,146 @@
+{
+  "status": "PASS_DIRECT_PATH",
+  "request_count": 2,
+  "min_start_interval_seconds": 5.002117281997926,
+  "http_statuses": [
+    200,
+    200
+  ],
+  "queue_id": 442,
+  "native_claim": true,
+  "native_mark_pending": true,
+  "proxy_fallback_retry_live_exercised": false,
+  "observation_boundary": "requests.Session.request; continued-run observer strengthened to HTTPAdapter.send including redirects",
+  "events": [
+    {
+      "stage": "run_started",
+      "at": 1797329065.780818,
+      "effective": {
+        "MAX_ACTIVE_DOWNLOADS": "4",
+        "DOWNLOAD_STAGGER_INTERVAL_MS": "5000",
+        "DOWNLOAD_PARALLEL": "2",
+        "DOWNLOAD_START_PARALLEL": "1",
+        "DOWNLOAD_DELAY_SECONDS": "2.0",
+        "MAX_DOWNLOAD_RETRIES": "3",
+        "BATCH_SIZE": "10",
+        "DAEMON_SLEEP_SECONDS": "5",
+        "MEMORY_LIMIT_BYTES": "25769803776",
+        "QUEUE_LANES": "crm_active_hot,open_active,awarded_follow_up,discovery_review",
+        "ENABLE_OCR": "1",
+        "ENABLE_OCR_PAGED": "1",
+        "DOCUMENT_PROXY_MODE": null,
+        "PREFER_STUNNEL_PROXY": "0",
+        "BYPASS_PROXY_FOR_LARGE_FILES": "true",
+        "DIRECT_DOWNLOAD_TIMEOUT": "300",
+        "HTTP_429_RETRIES": "0"
+      },
+      "shared_coordination_db": "document_intelligence",
+      "data_db": "crm_wip84_documents_20261215"
+    },
+    {
+      "stage": "claimed",
+      "at": 1797329065.8522844,
+      "queue_id": 442,
+      "procurement_id": 488540,
+      "medal": "GOLD",
+      "tier": null,
+      "priority_score": 0,
+      "selected": [
+        2742,
+        2743
+      ]
+    },
+    {
+      "stage": "claim",
+      "at": 1797329065.8524048,
+      "seconds": 0.07147286299732514,
+      "error": null
+    },
+    {
+      "stage": "http_transport_start",
+      "at": 1797329065.968884,
+      "monotonic": 42743.940210693,
+      "gap_seconds": null,
+      "method": "GET",
+      "url_sha256": "419b064cbcba4c67d3ccbf928bca27298978d114794549499b1d21d3ce58ecab"
+    },
+    {
+      "stage": "http_transport_finish",
+      "at": 1797329066.1151004,
+      "status": 200,
+      "url_sha256": "419b064cbcba4c67d3ccbf928bca27298978d114794549499b1d21d3ce58ecab"
+    },
+    {
+      "stage": "http",
+      "at": 1797329066.123046,
+      "method": "GET",
+      "status": 200,
+      "error": null,
+      "url_sha256": "419b064cbcba4c67d3ccbf928bca27298978d114794549499b1d21d3ce58ecab",
+      "seconds": 0.20021153300331207,
+      "timeout": [
+        75,
+        300
+      ],
+      "proxy": false
+    },
+    {
+      "stage": "http_transport_start",
+      "at": 1797329070.9710193,
+      "monotonic": 42748.942327975,
+      "gap_seconds": 5.002117281997926,
+      "method": "GET",
+      "url_sha256": "6f4858115321d0b4c789aff9a43e8caa67bc0696db6beb8bdd402b9ab70916ae"
+    },
+    {
+      "stage": "http_transport_finish",
+      "at": 1797329071.188655,
+      "status": 200,
+      "url_sha256": "6f4858115321d0b4c789aff9a43e8caa67bc0696db6beb8bdd402b9ab70916ae"
+    },
+    {
+      "stage": "http",
+      "at": 1797329071.1954174,
+      "method": "GET",
+      "status": 200,
+      "error": null,
+      "url_sha256": "6f4858115321d0b4c789aff9a43e8caa67bc0696db6beb8bdd402b9ab70916ae",
+      "seconds": 5.270457929997065,
+      "timeout": [
+        75,
+        300
+      ],
+      "proxy": false
+    },
+    {
+      "stage": "unpack",
+      "at": 1797329071.3410885,
+      "seconds": 0.012292479994357564,
+      "error": null
+    },
+    {
+      "stage": "download_and_unpack",
+      "at": 1797329071.3770554,
+      "seconds": 5.524503955006367,
+      "error": null
+    },
+    {
+      "stage": "canary_prefetch_finished",
+      "at": 1797329071.3799522,
+      "queue_id": 442,
+      "stopped": false
+    },
+    {
+      "stage": "targeted_resume",
+      "at": 1797329138.3119373,
+      "metadata_rows_updated": 484,
+      "non_lifecycle_fields_unchanged": true,
+      "resumed_queue_ids": [
+        312
+      ],
+      "structured_rows_preserved": 275,
+      "lifecycle_policy": "UNKNOWN_WITHOUT_AWARD_OR_SOURCE_STATUS",
+      "production_classifier_changed": false
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+--- a/document_processor/concurrency_manager.py
++++ b/document_processor/concurrency_manager.py
+@@ -145,9 +145,9 @@
+         )
+         row = cur.fetchone()
+         if row:
+-            cur.execute("SELECT EXTRACT(EPOCH FROM (NOW() - %s))", (row[0],))
++            cur.execute("SELECT EXTRACT(EPOCH FROM (clock_timestamp() - %s))", (row[0],))
+             elapsed = float(cur.fetchone()[0])
+             if elapsed < self.stagger_interval:
+                 time.sleep(self.stagger_interval - elapsed)
+-        cur.execute("UPDATE download_throttle SET last_start_at = NOW() WHERE id = 1")
++        cur.execute("UPDATE download_throttle SET last_start_at = clock_timestamp() WHERE id = 1")
+         cur.execute("COMMIT")
