@@ -1,6 +1,6 @@
 # WIP-8.4 shared HTTP start boundary and cohort resume
 
-Status: RUNNING. Base bc8ea8899048b5914cf8202515346c6493de510f.
+Status: PARTIALLY_COMPLETED_AT_REQUESTED_BOUNDARY. Base bc8ea8899048b5914cf8202515346c6493de510f.
 
 ## Shared runtime correction
 
@@ -22,7 +22,7 @@ Rollback: stop the same current consumers, verify no experiment worker or native
 
 The same isolated database and 484 queue records are resumed; previous files and original 275 rows are retained. No cohort creation, DeepSeek qualification, acceptance replay, normalizer or category scoring was run. Missing source lifecycle evidence remains UNKNOWN in experiment metadata; production classification is unchanged. The production weighted claim algorithm is preserved; final evidence will report actual ordering and any DIRECT_SUPPLY priority discrepancy.
 
-The full run is in progress; this document does not declare 484 completed. Final counts, timings, errors and claim sequence follow when terminal states are reached.
+The 484-item run remains partial; see the graceful-boundary record below. This document does not declare 484 completed. Final counts, timings, errors and claim sequence follow when terminal states are reached.
 
 ## Resume checkpoint (not final acceptance)
 
@@ -31,3 +31,17 @@ The published fix commit is 5717fe193b3861f2f3ccb0dd167371502d1b9cac; S13 and Gi
 A native resume discrepancy is exposed rather than hidden: the previously unpacked procurement 312 returned no newly extracted archive members and became FAILED/DOWNLOAD_FAILED after native retries, despite retained files. No global requeue or cleanup was performed. The weighted scheduler uses medal weights 5:3:2:1, so it interleaves bands rather than draining GOLD first. Its selection code contains no DIRECT_SUPPLY tie-break; all 484 cohort priority_score values are 10, with the actual claim evidence retained. No medal bonus was added.
 
 Downloaded volume is reported separately from retained file metadata, which also includes extracted archive members. Native production file telemetry is attributed using experiment time and cohort URL hashes; identical URLs requested concurrently by other consumers cannot be uniquely attributed. Historical spans between worker invocations include pauses and must not be presented as active benchmark duration.
+
+## Commercial admission and reuse limitations
+
+This fixed historical experiment is not a screen for commercial relevance today. All 484 queue lifecycle values are UNKNOWN. The preparation adapter supplied planning_context_only opportunities with commercial_state=OPEN to exercise native document admission; that value is not evidence that these procurements were open on the historical date. Missing lifecycle facts must not be interpreted as confirmed commercial eligibility. OTHER exclusions and no-link outcomes are distinct from lifecycle acceptance. This limitation prevents claiming equivalent commercial filtering to production.
+
+The preparation reused 18 original files from production by procurement ID, URL hash and filename; it did not import all completed production parser outputs. Native resume redownloaded the seven preserved originals in task312. Thus zero duplicate downloading/parsing is not established, although original bytes and rows remain intact. No deduplication or commercial-classifier changes are authorized by the shared limiter fix.
+
+At approximately 22 minutes after resume, 11 tasks had terminated and 401 remained active/waiting. Linear remaining ETA was about 13 hours; excluding the observed 938-second heavy task gives about 4 hours. This is a small-sample range, not a completion commitment or experiment time limit.
+
+## Graceful boundary for WIP-8.4.1
+
+The active native worker completed queue task 249 for procurement 488299 (parse/extract and result persistence both succeeded; estimate rows were persisted) before the existing ROOT/WIP STOP sentinel prevented the next cycle from claiming work. No queue reset or artifact cleanup occurred. The transient unit exited after STOP with status 1; it is inactive. The temporary STOP file was removed after exit.
+
+WIP-8.4.1 handoff: current task completed at safe boundary on 2026-12-15. All accumulated queue, files, extraction rows, parser results and telemetry remain in the isolated run.
