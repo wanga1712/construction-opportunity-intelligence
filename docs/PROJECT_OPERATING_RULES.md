@@ -168,3 +168,24 @@ pre-cutover readiness report. `HOSTS.md` превращён в stable pointer,
 операционные документы явно подчинены этой authority, а historical report
 помечен как superseded snapshot. Credentials, DB ownership и production
 services в documentation WIP не изменялись.
+
+
+## Persistent GitHub write access from S13
+
+The canonical checkout `/opt/construction-opportunity-intelligence` uses a dedicated
+repository-scoped GitHub Deploy Key. Its private key stays on S13 at
+`/home/sergey/.ssh/github_construction_opportunity_deploy` with mode `0600`; never
+copy, print, commit, or place it in an environment file. The public half may be
+provided to the repository operator for registration as a Deploy Key on
+`wanga1712/construction-opportunity-intelligence` with **Allow write access** enabled.
+Do not register it as an account-wide SSH key. Do not remove or alter existing SSH
+keys or server access.
+
+The canonical checkout's local `.git/config` scopes `core.sshCommand` to this key
+with `IdentitiesOnly=yes`; do not add it to global SSH configuration or use it for
+other repositories. The GitHub Deploy Key itself limits authorization to this one
+repository. Verify access from S13 using `git ls-remote origin` and a non-forced
+`git push --dry-run`; then publish normally and compare full local and remote SHA.
+If repository authorization is pending, keep commits on S13, maintain a verified
+`git bundle`, and record `PUBLICATION_STATUS=PENDING_AUTHORIZATION`. Temporary
+GitHub CLI/OAuth authorization is not an approved persistent substitute.

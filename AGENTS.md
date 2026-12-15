@@ -18,7 +18,8 @@ service identities и порядка доступа — `docs/PROJECT_OPERATING_
 - Canonical development checkout: `/opt/construction-opportunity-intelligence`.
 - Production `/opt/CRM_Streamlit` and isolated staging `/opt/CRM_Streamlit_wip34_s2` are separate from development.
 - Canonical GitHub: `https://github.com/wanga1712/construction-opportunity-intelligence.git`.
-- Every completed WIP must be committed and pushed from S13. After push, verify the full remote branch SHA with `git ls-remote` against the local SHA.
-- A local commit without a verified push is not a completed WIP.
+- Use the repository-specific S13 GitHub Deploy Key documented in `docs/PROJECT_OPERATING_RULES.md`; it must be restricted to the canonical repository and never copied off S13.
+- A completed publication requires a push from S13 and full remote branch SHA verification with `git ls-remote` against the local SHA.
+- If GitHub has not yet authorized the Deploy Key, keep commits local, maintain a verified Git bundle, and record `PUBLICATION_STATUS=PENDING_AUTHORIZATION`; do not use temporary OAuth tokens as permanent auth.
 - Never silently switch repository or working directory: announce the target path, branch and reason before switching.
-- If write access is unavailable, report the WIP as incomplete; do not publish to another repository.
+- If write access is unavailable, report publication as pending; do not publish to another repository.
