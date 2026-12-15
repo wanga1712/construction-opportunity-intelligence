@@ -1,0 +1,139 @@
+{
+  "status": "BLOCKED_INCOMPLETE",
+  "cohort": 484,
+  "medals": {
+    "WOOD": 277,
+    "SILVER": 156,
+    "BRONZE": 41,
+    "GOLD": 10
+  },
+  "characters": {
+    "OBJECT_PROJECT": 229,
+    "DIRECT_SUPPLY": 175,
+    "DESIGN": 31,
+    "OTHER": 49
+  },
+  "quality_gates": {
+    "PASS": 384,
+    "REVIEW": 98,
+    "INVALID": 2
+  },
+  "queue_statuses": {
+    "PRE_RESEARCH_WAITING": 411,
+    "SKIPPED_NOT_TARGET": 49,
+    "NO_LINKS": 23,
+    "PROCESSING": 1
+  },
+  "claims": [
+    {
+      "stage": "claimed",
+      "at": 1797326568.8513653,
+      "queue_id": 312,
+      "procurement_id": 488408,
+      "medal": "GOLD",
+      "tier": null,
+      "priority_score": 0,
+      "selected": [
+        1820,
+        1821,
+        1822,
+        1823,
+        1824,
+        1825,
+        1826
+      ],
+      "procurement_character": "OBJECT_PROJECT",
+      "db_work_tier": 2
+    }
+  ],
+  "files": [
+    {
+      "download_status": "COMPLETED",
+      "files": 98,
+      "bytes": 83498001
+    },
+    {
+      "download_status": "PENDING",
+      "files": 3021,
+      "bytes": 0
+    }
+  ],
+  "raw_rows": {
+    "rows": 275,
+    "procurements": 1,
+    "source_documents": 16,
+    "categorized_rows": 0
+  },
+  "stages": {
+    "cache_copy": {
+      "observations": 1,
+      "sum_seconds": 0.17283117600163678,
+      "min_seconds": 0.17283117600163678,
+      "max_seconds": 0.17283117600163678
+    },
+    "claim": {
+      "observations": 1,
+      "sum_seconds": 0.10979796000174247,
+      "min_seconds": 0.10979796000174247,
+      "max_seconds": 0.10979796000174247
+    },
+    "download_and_unpack": {
+      "observations": 1,
+      "sum_seconds": 22.36454521399719,
+      "min_seconds": 22.36454521399719,
+      "max_seconds": 22.36454521399719
+    },
+    "http": {
+      "observations": 7,
+      "sum_seconds": 28.57376177799597,
+      "min_seconds": 0.16250856700207805,
+      "max_seconds": 9.68605035499786
+    },
+    "population": {
+      "observations": 1,
+      "sum_seconds": 47.31280770000012,
+      "min_seconds": 47.31280770000012,
+      "max_seconds": 47.31280770000012
+    },
+    "raw_rows": {
+      "observations": 31,
+      "sum_seconds": 1.6442574249958852,
+      "min_seconds": 0.016352749000361655,
+      "max_seconds": 0.1689741540030809
+    },
+    "unpack": {
+      "observations": 7,
+      "sum_seconds": 0.4869808120056405,
+      "min_seconds": 0.0144088590022875,
+      "max_seconds": 0.3402402339997934
+    }
+  },
+  "http_requests": 7,
+  "http_statuses": {
+    "200": 7
+  },
+  "request_telemetry_bytes": 0,
+  "download_bytes": 32753513,
+  "raw_rows_events": 275,
+  "raw_extraction_errors": [],
+  "network_blocker": {
+    "reason": "SHARED_THROTTLE_TRANSACTION_CLOCK",
+    "observed_request_ids": [
+      247377,
+      247378,
+      247379,
+      247380,
+      247381,
+      247382,
+      247383
+    ],
+    "effective_stagger_ms": 5000,
+    "observed_short_gaps_seconds": [
+      0.468,
+      0.656,
+      4.848
+    ],
+    "production_fix_deployed": false,
+    "stopped_at": 1797326701.9716349
+  }
+}

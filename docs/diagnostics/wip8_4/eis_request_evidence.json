@@ -1,0 +1,79 @@
+[
+  {
+    "id": 247377,
+    "requested_at": "2026-12-15T12:22:49.049169+03:00",
+    "finished_at": "2026-12-15T12:22:51.452774+03:00",
+    "http_status": 200,
+    "bytes_received": null,
+    "duration_ms": 2463,
+    "concurrency_at_start": 2,
+    "error_class": null,
+    "url_sha256": "7cec5880e8f58686b1ad4ff0aa3c3117f322b256ead2306ff29f129050ee61f3"
+  },
+  {
+    "id": 247378,
+    "requested_at": "2026-12-15T12:22:54.05784+03:00",
+    "finished_at": "2026-12-15T12:22:54.373738+03:00",
+    "http_status": 200,
+    "bytes_received": null,
+    "duration_ms": 5383,
+    "concurrency_at_start": 1,
+    "error_class": null,
+    "url_sha256": "662874f711dac8c33d94815f9b3b01d0f9142be40759c490eea9ce099177bc8b"
+  },
+  {
+    "id": 247379,
+    "requested_at": "2026-12-15T12:22:54.525839+03:00",
+    "finished_at": "2026-12-15T12:22:54.615004+03:00",
+    "http_status": 200,
+    "bytes_received": null,
+    "duration_ms": 155,
+    "concurrency_at_start": 1,
+    "error_class": null,
+    "url_sha256": "24c6f89350bba7689a2e2cfa5426343b80042fd9c8443a426476e5cf20df5591"
+  },
+  {
+    "id": 247380,
+    "requested_at": "2026-12-15T12:22:59.530882+03:00",
+    "finished_at": "2026-12-15T12:23:00.091638+03:00",
+    "http_status": 200,
+    "bytes_received": null,
+    "duration_ms": 5436,
+    "concurrency_at_start": 1,
+    "error_class": null,
+    "url_sha256": "4091c0fbec5d4824cce54144fcb7f07f96486ff6913b2db4ecfebbc77ef9e560"
+  },
+  {
+    "id": 247381,
+    "requested_at": "2026-12-15T12:23:00.187165+03:00",
+    "finished_at": "2026-12-15T12:23:00.537066+03:00",
+    "http_status": 200,
+    "bytes_received": null,
+    "duration_ms": 415,
+    "concurrency_at_start": 1,
+    "error_class": null,
+    "url_sha256": "13f59437c5db931f5ff428c1add166f2ca922183e6144bf17841521c35210856"
+  },
+  {
+    "id": 247382,
+    "requested_at": "2026-12-15T12:23:05.188011+03:00",
+    "finished_at": "2026-12-15T12:23:05.386142+03:00",
+    "http_status": 200,
+    "bytes_received": null,
+    "duration_ms": 4991,
+    "concurrency_at_start": 2,
+    "error_class": null,
+    "url_sha256": "fe706da18d7915718898477993005c50f790685bfbf4f1530a3bc80ddcc5e2d1"
+  },
+  {
+    "id": 247383,
+    "requested_at": "2026-12-15T12:23:10.035789+03:00",
+    "finished_at": "2026-12-15T12:23:10.241453+03:00",
+    "http_status": 200,
+    "bytes_received": null,
+    "duration_ms": 9673,
+    "concurrency_at_start": 1,
+    "error_class": null,
+    "url_sha256": "e7e2a5f54b8033179035ec9d6cc20712f47542003a2af21b0b40b9c28b73ab33"
+  }
+]

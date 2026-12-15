@@ -1,0 +1,20 @@
+{
+  "reason": "SHARED_THROTTLE_TRANSACTION_CLOCK",
+  "observed_request_ids": [
+    247377,
+    247378,
+    247379,
+    247380,
+    247381,
+    247382,
+    247383
+  ],
+  "effective_stagger_ms": 5000,
+  "observed_short_gaps_seconds": [
+    0.468,
+    0.656,
+    4.848
+  ],
+  "production_fix_deployed": false,
+  "stopped_at": 1797326701.9716349
+}

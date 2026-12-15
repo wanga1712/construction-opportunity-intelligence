@@ -11,7 +11,13 @@
 - Размер рабочего Python-модуля: до 300 строк — желательно; 300–450 допустимо при цельности; свыше 450 требуется записанное объяснение или декомпозиция.
 - Изменение поведения сначала фиксируется тестом или явно записанным ожидаемым результатом.
 
-## CURRENT WIP-GIT-01 (2026-12-14)
+## CURRENT WIP-8.4 (2026-12-15)
+
+**[!] BLOCKED / INCOMPLETE: native historical cohort document pipeline.**
+All 484 identities queued; one GOLD claimed, seven HTTP 200 downloads, 275 raw rows. Worker stopped after shared native throttle permitted starts 0.468/0.656 seconds apart with effective 5-second spacing. Minimal clock_timestamp fix prepared in canonical sources, NOT deployed. No continuation until shared runtime correction is authorized and verified. See `../WIP_8_4_LIVE_COHORT_PIPELINE.md`.
+Expected: account for all saved 484 identities and unchanged medals/Gates; native weighted claim, effective production limits, existing download/parser/raw-estimate writers; record actual timings, cache/download bytes, claim order and discrepancies. No category scoring, normalizer, AI calls, acceptance replay, production deployment or schema changes.
+
+## PRIOR WIP-GIT-01 (2026-12-14)
 
 **[x] S13 checkout recovered; original WIP-8.3 published with verified matching full SHA.**
 Original WIP-8.3 imported with complete history and unchanged SHA.

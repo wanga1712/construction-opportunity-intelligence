@@ -1,0 +1,22 @@
+[
+  {
+    "stage": "claimed",
+    "at": 1797326568.8513653,
+    "queue_id": 312,
+    "procurement_id": 488408,
+    "medal": "GOLD",
+    "tier": null,
+    "priority_score": 0,
+    "selected": [
+      1820,
+      1821,
+      1822,
+      1823,
+      1824,
+      1825,
+      1826
+    ],
+    "procurement_character": "OBJECT_PROJECT",
+    "db_work_tier": 2
+  }
+]

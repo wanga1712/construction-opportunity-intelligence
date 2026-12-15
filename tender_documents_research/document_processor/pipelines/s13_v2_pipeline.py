@@ -97,6 +97,7 @@ class S13V2Pipeline:
                 line_meta = None
                 finished_fully = True
 
+                parse_path = path
                 use_pdf_ocr = (
                     path.suffix.lower() == ".pdf"
                     and os.getenv("ENABLE_OCR", "0") == "1"

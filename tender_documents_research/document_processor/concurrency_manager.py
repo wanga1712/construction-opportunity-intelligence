@@ -126,14 +126,15 @@ class DownloadCoordinator:
 
     def _throttle(self, cur):
         """Enforces the global interval between downloads."""
-        # We need a transaction to lock the row for update
+        # Use wall time: transaction NOW() predates lock waits and throttle sleeps.
+        # Keep the existing shared row, locks, limits and transaction.
         cur.execute("BEGIN")
         cur.execute("SELECT last_start_at FROM download_throttle WHERE id = 1 FOR UPDATE")
         row = cur.fetchone()
         if row:
             last_start = row[0]
             # Calculate how much time passed since last start
-            cur.execute("SELECT EXTRACT(EPOCH FROM (NOW() - %s))", (last_start,))
+            cur.execute("SELECT EXTRACT(EPOCH FROM (clock_timestamp() - %s))", (last_start,))
             elapsed = float(cur.fetchone()[0])
             
             if elapsed < self.stagger_interval:
@@ -141,5 +142,5 @@ class DownloadCoordinator:
                 self.logger.debug(f"DownloadCoordinator: throttling for {sleep_time:.2f}s")
                 time.sleep(sleep_time)
             
-        cur.execute("UPDATE download_throttle SET last_start_at = NOW() WHERE id = 1")
+        cur.execute("UPDATE download_throttle SET last_start_at = clock_timestamp() WHERE id = 1")
         cur.execute("COMMIT")
