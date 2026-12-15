@@ -18,5 +18,117 @@
     ],
     "procurement_character": "OBJECT_PROJECT",
     "db_work_tier": 2
+  },
+  {
+    "stage": "claimed",
+    "at": 1797329065.8522844,
+    "queue_id": 442,
+    "procurement_id": 488540,
+    "medal": "GOLD",
+    "tier": null,
+    "priority_score": 0,
+    "selected": [
+      2742,
+      2743
+    ],
+    "procurement_character": "OBJECT_PROJECT",
+    "db_work_tier": 2
+  },
+  {
+    "stage": "claimed",
+    "at": 1797330594.021797,
+    "queue_id": 312,
+    "procurement_id": 488408,
+    "medal": "GOLD",
+    "tier": null,
+    "priority_score": 0,
+    "selected": [
+      1820,
+      1821,
+      1822,
+      1823,
+      1824,
+      1825,
+      1826
+    ],
+    "procurement_character": "OBJECT_PROJECT",
+    "db_work_tier": 2
+  },
+  {
+    "stage": "claimed",
+    "at": 1797330737.7056777,
+    "queue_id": 312,
+    "procurement_id": 488408,
+    "medal": "GOLD",
+    "tier": null,
+    "priority_score": 0,
+    "selected": [
+      1820,
+      1821,
+      1822,
+      1823,
+      1824,
+      1825,
+      1826
+    ],
+    "procurement_character": "OBJECT_PROJECT",
+    "db_work_tier": 2
+  },
+  {
+    "stage": "claimed",
+    "at": 1797330783.8671007,
+    "queue_id": 198,
+    "procurement_id": 488248,
+    "medal": "SILVER",
+    "tier": null,
+    "priority_score": 0,
+    "selected": [
+      1119,
+      1120
+    ],
+    "procurement_character": "OBJECT_PROJECT",
+    "db_work_tier": 2
+  },
+  {
+    "stage": "claimed",
+    "at": 1797330804.319314,
+    "queue_id": 27,
+    "procurement_id": 488360,
+    "medal": "BRONZE",
+    "tier": null,
+    "priority_score": 0,
+    "selected": [
+      119,
+      120,
+      121,
+      122,
+      123,
+      124,
+      125,
+      126,
+      127,
+      128,
+      129,
+      130
+    ],
+    "procurement_character": "DIRECT_SUPPLY",
+    "db_work_tier": 2
+  },
+  {
+    "stage": "claimed",
+    "at": 1797330838.6876907,
+    "queue_id": 26,
+    "procurement_id": 488359,
+    "medal": "WOOD",
+    "tier": null,
+    "priority_score": 0,
+    "selected": [
+      114,
+      118,
+      113,
+      117
+    ],
+    "procurement_character": "OBJECT_PROJECT",
+    "db_work_tier": 2
   }
 ]

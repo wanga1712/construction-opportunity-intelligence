@@ -43,6 +43,19 @@ def main():
     reqs = [x for x in reqs if hashlib.sha256(x['url'].encode()).hexdigest() in hashes]
     for x in reqs:
         x['url_sha256'] = hashlib.sha256(x.pop('url').encode()).hexdigest()
+    file_events = query('document_intelligence', f"SELECT id,requested_at,result,"
+        f"bytes_received,duration_ms,error_class,http_status,source_url "
+        f"FROM eis_file_events WHERE requested_at >= to_timestamp({first}) ORDER BY id")
+    file_events = [x for x in file_events if hashlib.sha256((x['source_url'] or '').encode()).hexdigest() in hashes]
+    for x in file_events:
+        x['url_sha256'] = hashlib.sha256((x.pop('source_url') or '').encode()).hexdigest()
+    run_windows = []
+    for i, e in enumerate(events):
+        if e['stage'] != 'run_started': continue
+        tail = events[i+1:]
+        end = next((x for x in tail if x['stage'] in ('run_finished', 'run_started')), events[-1])
+        run_windows.append(dict(start=e['at'], end=end['at'], observed_span_seconds=end['at']-e['at'],
+                                includes_unmeasured_pauses=end['stage'] != 'run_finished', end_stage=end['stage']))
     stages = {}
     for stage in sorted({e['stage'] for e in events}):
         values = [e['seconds'] for e in events if e['stage'] == stage and 'seconds' in e]
@@ -65,7 +78,10 @@ def main():
         claims=claims, files=files, raw_rows=rows, stages=stages,
         http_requests=len(reqs), http_statuses=dict(collections.Counter(str(x['http_status']) for x in reqs)),
         request_telemetry_bytes=sum(x.get('bytes_received') or 0 for x in reqs),
-        download_bytes=query(DB, "SELECT sum(file_size_bytes) AS bytes FROM document_files WHERE local_path IS NOT NULL AND local_deleted_at IS NULL")[0]['bytes'],
+        retained_file_metadata_bytes_including_archive_members=query(DB, "SELECT sum(file_size_bytes) AS bytes FROM document_files WHERE local_path IS NOT NULL AND local_deleted_at IS NULL")[0]['bytes'],
+        downloaded_file_event_bytes=sum(x.get('bytes_received') or 0 for x in file_events if x['result']=='DOWNLOADED'),
+        file_event_attribution='Cohort URL hashes and experiment time window; shared consumers may overlap these URLs.',
+        run_windows=run_windows,
         raw_rows_events=sum(e.get('rows',0) for e in events if e['stage']=='raw_rows'),
         raw_extraction_errors=[e for e in events if e['stage']=='raw_rows_error'],
         network_blocker=blockers,
@@ -75,7 +91,7 @@ def main():
     dest=ROOT / 'docs/diagnostics/wip8_4'
     dest.mkdir(parents=True, exist_ok=True)
     for name,value in [('summary.json',summary),('cohort_queue_484.json',queues),
-                        ('claim_order.json',claims),('eis_request_evidence.json',reqs)]:
+                        ('claim_order.json',claims),('eis_request_evidence.json',reqs),('eis_file_evidence.json',file_events)]:
         (dest / name).write_text(json.dumps(value,ensure_ascii=False,indent=2,default=str))
     for name in ['events.jsonl','runtime_hashes.json','network-blocker.json']:
         if (ART / name).exists(): shutil.copy2(ART / name,dest / name)

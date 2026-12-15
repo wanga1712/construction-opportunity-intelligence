@@ -1,0 +1,42 @@
+{
+  "original_rows": 275,
+  "current_original_rows": 275,
+  "row_differences": {},
+  "files": [
+    {
+      "id": 1820,
+      "exists": true,
+      "sha256_match": true
+    },
+    {
+      "id": 1821,
+      "exists": true,
+      "sha256_match": true
+    },
+    {
+      "id": 1822,
+      "exists": true,
+      "sha256_match": true
+    },
+    {
+      "id": 1823,
+      "exists": true,
+      "sha256_match": true
+    },
+    {
+      "id": 1824,
+      "exists": true,
+      "sha256_match": true
+    },
+    {
+      "id": 1825,
+      "exists": true,
+      "sha256_match": true
+    },
+    {
+      "id": 1826,
+      "exists": true,
+      "sha256_match": true
+    }
+  ]
+}

@@ -23,3 +23,11 @@ Rollback: stop the same current consumers, verify no experiment worker or native
 The same isolated database and 484 queue records are resumed; previous files and original 275 rows are retained. No cohort creation, DeepSeek qualification, acceptance replay, normalizer or category scoring was run. Missing source lifecycle evidence remains UNKNOWN in experiment metadata; production classification is unchanged. The production weighted claim algorithm is preserved; final evidence will report actual ordering and any DIRECT_SUPPLY priority discrepancy.
 
 The full run is in progress; this document does not declare 484 completed. Final counts, timings, errors and claim sequence follow when terminal states are reached.
+
+## Resume checkpoint (not final acceptance)
+
+The published fix commit is 5717fe193b3861f2f3ccb0dd167371502d1b9cac; S13 and GitHub full SHAs matched. The subsequent native worker is still running. All original 275 rows match field by field and all seven original file SHA-256 values match (preservation_after_resume.json).
+
+A native resume discrepancy is exposed rather than hidden: the previously unpacked procurement 312 returned no newly extracted archive members and became FAILED/DOWNLOAD_FAILED after native retries, despite retained files. No global requeue or cleanup was performed. The weighted scheduler uses medal weights 5:3:2:1, so it interleaves bands rather than draining GOLD first. Its selection code contains no DIRECT_SUPPLY tie-break; all 484 cohort priority_score values are 10, with the actual claim evidence retained. No medal bonus was added.
+
+Downloaded volume is reported separately from retained file metadata, which also includes extracted archive members. Native production file telemetry is attributed using experiment time and cohort URL hashes; identical URLs requested concurrently by other consumers cannot be uniquely attributed. Historical spans between worker invocations include pauses and must not be presented as active benchmark duration.

@@ -1,5 +1,5 @@
 {
-  "status": "BLOCKED_INCOMPLETE",
+  "status": "RUNNING",
   "cohort": 484,
   "medals": {
     "WOOD": 277,
@@ -19,10 +19,13 @@
     "INVALID": 2
   },
   "queue_statuses": {
-    "PRE_RESEARCH_WAITING": 411,
+    "PRE_RESEARCH_WAITING": 407,
     "SKIPPED_NOT_TARGET": 49,
     "NO_LINKS": 23,
-    "PROCESSING": 1
+    "PROCESSING": 1,
+    "COMPLETED": 2,
+    "FAILED": 1,
+    "PENDING": 1
   },
   "claims": [
     {
@@ -44,24 +47,146 @@
       ],
       "procurement_character": "OBJECT_PROJECT",
       "db_work_tier": 2
+    },
+    {
+      "stage": "claimed",
+      "at": 1797329065.8522844,
+      "queue_id": 442,
+      "procurement_id": 488540,
+      "medal": "GOLD",
+      "tier": null,
+      "priority_score": 0,
+      "selected": [
+        2742,
+        2743
+      ],
+      "procurement_character": "OBJECT_PROJECT",
+      "db_work_tier": 2
+    },
+    {
+      "stage": "claimed",
+      "at": 1797330594.021797,
+      "queue_id": 312,
+      "procurement_id": 488408,
+      "medal": "GOLD",
+      "tier": null,
+      "priority_score": 0,
+      "selected": [
+        1820,
+        1821,
+        1822,
+        1823,
+        1824,
+        1825,
+        1826
+      ],
+      "procurement_character": "OBJECT_PROJECT",
+      "db_work_tier": 2
+    },
+    {
+      "stage": "claimed",
+      "at": 1797330737.7056777,
+      "queue_id": 312,
+      "procurement_id": 488408,
+      "medal": "GOLD",
+      "tier": null,
+      "priority_score": 0,
+      "selected": [
+        1820,
+        1821,
+        1822,
+        1823,
+        1824,
+        1825,
+        1826
+      ],
+      "procurement_character": "OBJECT_PROJECT",
+      "db_work_tier": 2
+    },
+    {
+      "stage": "claimed",
+      "at": 1797330783.8671007,
+      "queue_id": 198,
+      "procurement_id": 488248,
+      "medal": "SILVER",
+      "tier": null,
+      "priority_score": 0,
+      "selected": [
+        1119,
+        1120
+      ],
+      "procurement_character": "OBJECT_PROJECT",
+      "db_work_tier": 2
+    },
+    {
+      "stage": "claimed",
+      "at": 1797330804.319314,
+      "queue_id": 27,
+      "procurement_id": 488360,
+      "medal": "BRONZE",
+      "tier": null,
+      "priority_score": 0,
+      "selected": [
+        119,
+        120,
+        121,
+        122,
+        123,
+        124,
+        125,
+        126,
+        127,
+        128,
+        129,
+        130
+      ],
+      "procurement_character": "DIRECT_SUPPLY",
+      "db_work_tier": 2
+    },
+    {
+      "stage": "claimed",
+      "at": 1797330838.6876907,
+      "queue_id": 26,
+      "procurement_id": 488359,
+      "medal": "WOOD",
+      "tier": null,
+      "priority_score": 0,
+      "selected": [
+        114,
+        118,
+        113,
+        117
+      ],
+      "procurement_character": "OBJECT_PROJECT",
+      "db_work_tier": 2
     }
   ],
   "files": [
     {
+      "download_status": "FAILED",
+      "files": 7,
+      "bytes": 32753513
+    },
+    {
       "download_status": "COMPLETED",
-      "files": 98,
-      "bytes": 83498001
+      "files": 129,
+      "bytes": 166016868
+    },
+    {
+      "download_status": "SKIPPED",
+      "files": 1,
+      "bytes": 33080
     },
     {
       "download_status": "PENDING",
-      "files": 3021,
+      "files": 3001,
       "bytes": 0
     }
   ],
   "raw_rows": {
-    "rows": 275,
-    "procurements": 1,
-    "source_documents": 16,
+    "rows": 10075,
+    "procurements": 4,
+    "source_documents": 26,
     "categorized_rows": 0
   },
   "stages": {
@@ -72,22 +197,28 @@
       "max_seconds": 0.17283117600163678
     },
     "claim": {
-      "observations": 1,
-      "sum_seconds": 0.10979796000174247,
-      "min_seconds": 0.10979796000174247,
-      "max_seconds": 0.10979796000174247
+      "observations": 7,
+      "sum_seconds": 0.5993577929984895,
+      "min_seconds": 0.06710117799957516,
+      "max_seconds": 0.11151973500091117
     },
     "download_and_unpack": {
-      "observations": 1,
-      "sum_seconds": 22.36454521399719,
-      "min_seconds": 22.36454521399719,
-      "max_seconds": 22.36454521399719
+      "observations": 7,
+      "sum_seconds": 141.1056860979952,
+      "min_seconds": 0.5908184410000104,
+      "max_seconds": 40.97013497899752
     },
     "http": {
-      "observations": 7,
-      "sum_seconds": 28.57376177799597,
+      "observations": 28,
+      "sum_seconds": 208.82421698898543,
       "min_seconds": 0.16250856700207805,
-      "max_seconds": 9.68605035499786
+      "max_seconds": 15.339751678999164
+    },
+    "parse_and_extract": {
+      "observations": 2,
+      "sum_seconds": 6.189487739997276,
+      "min_seconds": 2.549543168999662,
+      "max_seconds": 3.6399445709976135
     },
     "population": {
       "observations": 1,
@@ -96,44 +227,206 @@
       "max_seconds": 47.31280770000012
     },
     "raw_rows": {
-      "observations": 31,
-      "sum_seconds": 1.6442574249958852,
-      "min_seconds": 0.016352749000361655,
-      "max_seconds": 0.1689741540030809
+      "observations": 52,
+      "sum_seconds": 14.640070032983203,
+      "min_seconds": 0.015830753996851854,
+      "max_seconds": 10.14895633100241
+    },
+    "result_persist": {
+      "observations": 2,
+      "sum_seconds": 0.02424129100108985,
+      "min_seconds": 0.01083248599752551,
+      "max_seconds": 0.013408805003564339
+    },
+    "task": {
+      "observations": 3,
+      "sum_seconds": 85.59938968499773,
+      "min_seconds": 15.341412923000462,
+      "max_seconds": 41.02061220199539
     },
     "unpack": {
-      "observations": 7,
-      "sum_seconds": 0.4869808120056405,
-      "min_seconds": 0.0144088590022875,
-      "max_seconds": 0.3402402339997934
+      "observations": 28,
+      "sum_seconds": 1.9028254829972866,
+      "min_seconds": 0.007720000998233445,
+      "max_seconds": 0.34505699500004994
     }
   },
-  "http_requests": 7,
+  "http_requests": 28,
   "http_statuses": {
-    "200": 7
+    "200": 28
   },
   "request_telemetry_bytes": 0,
-  "download_bytes": 32753513,
-  "raw_rows_events": 275,
+  "retained_file_metadata_bytes_including_archive_members": 198803461,
+  "downloaded_file_event_bytes": 136166986,
+  "file_event_attribution": "Cohort URL hashes and experiment time window; shared consumers may overlap these URLs.",
+  "run_windows": [
+    {
+      "start": 1797326568.6665738,
+      "end": 1797329065.780818,
+      "observed_span_seconds": 2497.114244222641,
+      "includes_unmeasured_pauses": true,
+      "end_stage": "run_started"
+    },
+    {
+      "start": 1797329065.780818,
+      "end": 1797330593.954703,
+      "observed_span_seconds": 1528.1738851070404,
+      "includes_unmeasured_pauses": true,
+      "end_stage": "run_started"
+    },
+    {
+      "start": 1797330593.954703,
+      "end": 1797330737.4714909,
+      "observed_span_seconds": 143.51678776741028,
+      "includes_unmeasured_pauses": true,
+      "end_stage": "run_started"
+    },
+    {
+      "start": 1797330737.4714909,
+      "end": 1797331196.9826145,
+      "observed_span_seconds": 459.51112365722656,
+      "includes_unmeasured_pauses": true,
+      "end_stage": "raw_rows"
+    }
+  ],
+  "raw_rows_events": 10189,
   "raw_extraction_errors": [],
-  "network_blocker": {
-    "reason": "SHARED_THROTTLE_TRANSACTION_CLOCK",
-    "observed_request_ids": [
-      247377,
-      247378,
-      247379,
-      247380,
-      247381,
-      247382,
-      247383
-    ],
-    "effective_stagger_ms": 5000,
-    "observed_short_gaps_seconds": [
-      0.468,
-      0.656,
-      4.848
-    ],
-    "production_fix_deployed": false,
-    "stopped_at": 1797326701.9716349
-  }
+  "network_blocker": [],
+  "wire_starts": [
+    {
+      "stage": "http_wire_start",
+      "at": 1797330720.3988266,
+      "monotonic": 44398.370188455,
+      "gap_seconds": null,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330725.8394213,
+      "monotonic": 44403.810789573,
+      "gap_seconds": 5.440601117996266,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330742.973653,
+      "monotonic": 44420.944965003,
+      "gap_seconds": null,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330751.5720167,
+      "monotonic": 44429.543375497,
+      "gap_seconds": 8.598410493999836,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330756.960503,
+      "monotonic": 44434.93190306,
+      "gap_seconds": 5.388527563001844,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330762.2498455,
+      "monotonic": 44440.221219153,
+      "gap_seconds": 5.28931609299616,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330767.389036,
+      "monotonic": 44445.360409698,
+      "gap_seconds": 5.1391905450000195,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330772.5318127,
+      "monotonic": 44450.50321255,
+      "gap_seconds": 5.142802852002205,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330777.8225372,
+      "monotonic": 44455.793938249,
+      "gap_seconds": 5.290725699000177,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330789.03121,
+      "monotonic": 44467.002592804,
+      "gap_seconds": 11.208654554997338,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330794.5093772,
+      "monotonic": 44472.480777439,
+      "gap_seconds": 5.478184635001526,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330809.4833844,
+      "monotonic": 44487.454783799,
+      "gap_seconds": 14.974006360003841,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330814.6788576,
+      "monotonic": 44492.650256933,
+      "gap_seconds": 5.195473133993801,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330819.9109416,
+      "monotonic": 44497.88233889,
+      "gap_seconds": 5.2320819570013555,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330825.1102467,
+      "monotonic": 44503.081647242,
+      "gap_seconds": 5.199308351999207,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330830.4633174,
+      "monotonic": 44508.434717328,
+      "gap_seconds": 5.353070085999207,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330843.890016,
+      "monotonic": 44521.861383789,
+      "gap_seconds": 13.42666646100406,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330853.2353299,
+      "monotonic": 44531.206691382,
+      "gap_seconds": 9.345307593001053,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330859.660488,
+      "monotonic": 44537.631887041,
+      "gap_seconds": 6.425195659001474,
+      "method": "GET"
+    }
+  ],
+  "wire_violations": [],
+  "elapsed_wall_seconds": 4628.316040754318
 }

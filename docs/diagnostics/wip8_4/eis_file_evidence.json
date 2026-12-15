@@ -1,0 +1,522 @@
+[
+  {
+    "id": 229761,
+    "requested_at": "2026-12-15T12:22:48.985959+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "7cec5880e8f58686b1ad4ff0aa3c3117f322b256ead2306ff29f129050ee61f3"
+  },
+  {
+    "id": 229762,
+    "requested_at": "2026-12-15T12:22:48.986086+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "662874f711dac8c33d94815f9b3b01d0f9142be40759c490eea9ce099177bc8b"
+  },
+  {
+    "id": 229763,
+    "requested_at": "2026-12-15T12:22:54.440985+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 247561,
+    "duration_ms": 5446,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "662874f711dac8c33d94815f9b3b01d0f9142be40759c490eea9ce099177bc8b"
+  },
+  {
+    "id": 229764,
+    "requested_at": "2026-12-15T12:22:54.456006+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "24c6f89350bba7689a2e2cfa5426343b80042fd9c8443a426476e5cf20df5591"
+  },
+  {
+    "id": 229765,
+    "requested_at": "2026-12-15T12:22:54.635077+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 40820,
+    "duration_ms": 172,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "24c6f89350bba7689a2e2cfa5426343b80042fd9c8443a426476e5cf20df5591"
+  },
+  {
+    "id": 229766,
+    "requested_at": "2026-12-15T12:22:54.651125+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "4091c0fbec5d4824cce54144fcb7f07f96486ff6913b2db4ecfebbc77ef9e560"
+  },
+  {
+    "id": 229767,
+    "requested_at": "2026-12-15T12:23:00.103346+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 27221,
+    "duration_ms": 5445,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "4091c0fbec5d4824cce54144fcb7f07f96486ff6913b2db4ecfebbc77ef9e560"
+  },
+  {
+    "id": 229768,
+    "requested_at": "2026-12-15T12:23:00.118095+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "13f59437c5db931f5ff428c1add166f2ca922183e6144bf17841521c35210856"
+  },
+  {
+    "id": 229769,
+    "requested_at": "2026-12-15T12:23:00.37657+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 32243949,
+    "duration_ms": 11379,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "7cec5880e8f58686b1ad4ff0aa3c3117f322b256ead2306ff29f129050ee61f3"
+  },
+  {
+    "id": 229770,
+    "requested_at": "2026-12-15T12:23:00.392067+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "fe706da18d7915718898477993005c50f790685bfbf4f1530a3bc80ddcc5e2d1"
+  },
+  {
+    "id": 229771,
+    "requested_at": "2026-12-15T12:23:00.548601+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 12801,
+    "duration_ms": 424,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "13f59437c5db931f5ff428c1add166f2ca922183e6144bf17841521c35210856"
+  },
+  {
+    "id": 229772,
+    "requested_at": "2026-12-15T12:23:00.564133+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "e7e2a5f54b8033179035ec9d6cc20712f47542003a2af21b0b40b9c28b73ab33"
+  },
+  {
+    "id": 229773,
+    "requested_at": "2026-12-15T12:23:05.426763+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 157688,
+    "duration_ms": 5028,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "fe706da18d7915718898477993005c50f790685bfbf4f1530a3bc80ddcc5e2d1"
+  },
+  {
+    "id": 229774,
+    "requested_at": "2026-12-15T12:23:10.264018+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 23473,
+    "duration_ms": 9688,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "e7e2a5f54b8033179035ec9d6cc20712f47542003a2af21b0b40b9c28b73ab33"
+  },
+  {
+    "id": 229775,
+    "requested_at": "2026-12-15T13:04:25.918791+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "419b064cbcba4c67d3ccbf928bca27298978d114794549499b1d21d3ce58ecab"
+  },
+  {
+    "id": 229776,
+    "requested_at": "2026-12-15T13:04:25.919878+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "6f4858115321d0b4c789aff9a43e8caa67bc0696db6beb8bdd402b9ab70916ae"
+  },
+  {
+    "id": 229777,
+    "requested_at": "2026-12-15T13:04:26.132754+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 15789,
+    "duration_ms": 201,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "419b064cbcba4c67d3ccbf928bca27298978d114794549499b1d21d3ce58ecab"
+  },
+  {
+    "id": 229778,
+    "requested_at": "2026-12-15T13:04:31.32261+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 546509,
+    "duration_ms": 5391,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "6f4858115321d0b4c789aff9a43e8caa67bc0696db6beb8bdd402b9ab70916ae"
+  },
+  {
+    "id": 229779,
+    "requested_at": "2026-12-15T13:32:17.805166+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "7cec5880e8f58686b1ad4ff0aa3c3117f322b256ead2306ff29f129050ee61f3"
+  },
+  {
+    "id": 229780,
+    "requested_at": "2026-12-15T13:32:17.81132+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "662874f711dac8c33d94815f9b3b01d0f9142be40759c490eea9ce099177bc8b"
+  },
+  {
+    "id": 229781,
+    "requested_at": "2026-12-15T13:32:31.884366+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 247561,
+    "duration_ms": 14063,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "662874f711dac8c33d94815f9b3b01d0f9142be40759c490eea9ce099177bc8b"
+  },
+  {
+    "id": 229782,
+    "requested_at": "2026-12-15T13:32:31.894327+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "24c6f89350bba7689a2e2cfa5426343b80042fd9c8443a426476e5cf20df5591"
+  },
+  {
+    "id": 229783,
+    "requested_at": "2026-12-15T13:32:34.252526+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 32243949,
+    "duration_ms": 16438,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "7cec5880e8f58686b1ad4ff0aa3c3117f322b256ead2306ff29f129050ee61f3"
+  },
+  {
+    "id": 229784,
+    "requested_at": "2026-12-15T13:32:34.26918+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "4091c0fbec5d4824cce54144fcb7f07f96486ff6913b2db4ecfebbc77ef9e560"
+  },
+  {
+    "id": 229785,
+    "requested_at": "2026-12-15T13:32:37.22235+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 40820,
+    "duration_ms": 5323,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "24c6f89350bba7689a2e2cfa5426343b80042fd9c8443a426476e5cf20df5591"
+  },
+  {
+    "id": 229786,
+    "requested_at": "2026-12-15T13:32:37.232835+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "13f59437c5db931f5ff428c1add166f2ca922183e6144bf17841521c35210856"
+  },
+  {
+    "id": 229787,
+    "requested_at": "2026-12-15T13:32:42.36509+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 27221,
+    "duration_ms": 8090,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "4091c0fbec5d4824cce54144fcb7f07f96486ff6913b2db4ecfebbc77ef9e560"
+  },
+  {
+    "id": 229788,
+    "requested_at": "2026-12-15T13:32:42.37467+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "fe706da18d7915718898477993005c50f790685bfbf4f1530a3bc80ddcc5e2d1"
+  },
+  {
+    "id": 229789,
+    "requested_at": "2026-12-15T13:32:47.512241+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 12801,
+    "duration_ms": 10272,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "13f59437c5db931f5ff428c1add166f2ca922183e6144bf17841521c35210856"
+  },
+  {
+    "id": 229790,
+    "requested_at": "2026-12-15T13:32:47.525221+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "e7e2a5f54b8033179035ec9d6cc20712f47542003a2af21b0b40b9c28b73ab33"
+  },
+  {
+    "id": 229791,
+    "requested_at": "2026-12-15T13:32:52.859038+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 157688,
+    "duration_ms": 10475,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "fe706da18d7915718898477993005c50f790685bfbf4f1530a3bc80ddcc5e2d1"
+  },
+  {
+    "id": 229792,
+    "requested_at": "2026-12-15T13:32:58.134489+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 23473,
+    "duration_ms": 10604,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "e7e2a5f54b8033179035ec9d6cc20712f47542003a2af21b0b40b9c28b73ab33"
+  },
+  {
+    "id": 229793,
+    "requested_at": "2026-12-15T13:33:03.967186+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "1972652ffa6c087d4499453983c0de0b162b315f953b8e1ae0c8cdf2683ea5b8"
+  },
+  {
+    "id": 229794,
+    "requested_at": "2026-12-15T13:33:03.981561+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "8f2ece9a331dffd1e260b56fde2b1e1e2290af35b471c0a074d61471fd5467d5"
+  },
+  {
+    "id": 229795,
+    "requested_at": "2026-12-15T13:33:09.724711+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 956808,
+    "duration_ms": 5747,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "1972652ffa6c087d4499453983c0de0b162b315f953b8e1ae0c8cdf2683ea5b8"
+  },
+  {
+    "id": 229796,
+    "requested_at": "2026-12-15T13:33:15.314856+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 958049,
+    "duration_ms": 11322,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "8f2ece9a331dffd1e260b56fde2b1e1e2290af35b471c0a074d61471fd5467d5"
+  },
+  {
+    "id": 229797,
+    "requested_at": "2026-12-15T13:33:24.41337+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "782357d6fc42b33add2e79472a050288e65941eecb8ab8706954a21710605efe"
+  },
+  {
+    "id": 229798,
+    "requested_at": "2026-12-15T13:33:24.421796+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "7b6058822a580d87a36cba819dd7ffc19a4c40f02ef695a942fd05620f4312d9"
+  },
+  {
+    "id": 229799,
+    "requested_at": "2026-12-15T13:33:29.686765+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 91312,
+    "duration_ms": 5238,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "782357d6fc42b33add2e79472a050288e65941eecb8ab8706954a21710605efe"
+  },
+  {
+    "id": 229800,
+    "requested_at": "2026-12-15T13:33:29.696533+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "516b7e6b5208c90f3be8c1d580ceebf8006a2cb627c8e6b2d61c5e033728038b"
+  },
+  {
+    "id": 229801,
+    "requested_at": "2026-12-15T13:33:34.895934+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 24148,
+    "duration_ms": 10453,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "7b6058822a580d87a36cba819dd7ffc19a4c40f02ef695a942fd05620f4312d9"
+  },
+  {
+    "id": 229802,
+    "requested_at": "2026-12-15T13:33:34.909776+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "b044d5a1b3f48f2f6d7c9a9dc2ec53184d02b7df2ced9400206a19fc3093cbe9"
+  },
+  {
+    "id": 229803,
+    "requested_at": "2026-12-15T13:33:40.092697+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 33080,
+    "duration_ms": 10383,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "516b7e6b5208c90f3be8c1d580ceebf8006a2cb627c8e6b2d61c5e033728038b"
+  },
+  {
+    "id": 229804,
+    "requested_at": "2026-12-15T13:33:40.106016+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "7ef4a03de2063a8ac416f94823bc878e2a89d0389cd47a8fa3fa5c3df1f13542"
+  },
+  {
+    "id": 229805,
+    "requested_at": "2026-12-15T13:33:45.44257+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 39424,
+    "duration_ms": 10527,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "b044d5a1b3f48f2f6d7c9a9dc2ec53184d02b7df2ced9400206a19fc3093cbe9"
+  },
+  {
+    "id": 229806,
+    "requested_at": "2026-12-15T13:33:50.958579+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 39424,
+    "duration_ms": 10847,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "7ef4a03de2063a8ac416f94823bc878e2a89d0389cd47a8fa3fa5c3df1f13542"
+  },
+  {
+    "id": 229807,
+    "requested_at": "2026-12-15T13:33:58.798413+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "34b1a0285446eba8f918ec64c04be538d7e77379326a4e4e42182987f4cfb93e"
+  },
+  {
+    "id": 229808,
+    "requested_at": "2026-12-15T13:33:58.798873+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "d44dc4e585ee0d3f2b317babfd328ab1431c75a1b13d9523d5c6b352b1ec1c46"
+  },
+  {
+    "id": 229809,
+    "requested_at": "2026-12-15T13:34:14.548165+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 1303436,
+    "duration_ms": 15738,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "34b1a0285446eba8f918ec64c04be538d7e77379326a4e4e42182987f4cfb93e"
+  },
+  {
+    "id": 229810,
+    "requested_at": "2026-12-15T13:34:14.561804+03:00",
+    "result": "ATTEMPTED",
+    "bytes_received": null,
+    "duration_ms": null,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "99e09e6497449fa089e3a5d89bd97927c85ca1f5865fc0d145cfe47ae680c417"
+  },
+  {
+    "id": 229811,
+    "requested_at": "2026-12-15T13:34:15.068762+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 30160666,
+    "duration_ms": 16260,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "d44dc4e585ee0d3f2b317babfd328ab1431c75a1b13d9523d5c6b352b1ec1c46"
+  },
+  {
+    "id": 229812,
+    "requested_at": "2026-12-15T13:34:31.567746+03:00",
+    "result": "DOWNLOADED",
+    "bytes_received": 36491315,
+    "duration_ms": 16997,
+    "error_class": null,
+    "http_status": null,
+    "url_sha256": "99e09e6497449fa089e3a5d89bd97927c85ca1f5865fc0d145cfe47ae680c417"
+  }
+]
