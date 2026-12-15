@@ -149,6 +149,25 @@ Read-only inventory получен через `systemctl show` 2026-08-16. Пу�
 Для не перечисленного unit сначала inspect actual configuration; service user
 не переносится по аналогии с соседним unit.
 
+## PRIMARY Gonka runtime configuration
+
+The production PRIMARY runner reads its durable provider configuration from
+`/etc/CRM_Streamlit/primary-qualification.env`. The file is owned by
+`sergey:sergey` with mode `0600`, persists across reboot under `/etc`, and is
+loaded by the `EnvironmentFile=` entry in the
+`crm-ai-assessment-runner.service` systemd drop-in. The file contains
+`GONKA_OPENAI_COMPATIBLE_ENDPOINT`, `GONKA_API_KEY`, and
+`PRIMARY_QUALIFICATION_RESULT_DIR`; never place their values in Git, command
+arguments, shell history, reports, or logs. The endpoint must be the full
+OpenAI-compatible chat-completions route. Result artifacts are stored under
+`/var/lib/crm/primary-qualification-v2/results` with directory mode `0700`.
+
+For a configuration update, use a no-echo interactive writer on S13, preserve
+owner and permissions, then reload systemd and restart only the PRIMARY runner
+when no batch is active. Validate variable presence and file mode without
+printing values. The systemd EnvironmentFile mechanism makes this configuration
+available after reboot; no shell profile or transient environment is required.
+
 ## Mandatory access discovery order
 
 1. полностью прочитать `AGENTS.md` и этот authoritative file;

@@ -32,14 +32,35 @@ class AssessmentStore:
                 self.conn.commit()
 
     def exists(self, procurement_id, fingerprint):
+        """Block duplicates; allow one retry only after a non-billable 404."""
         with self.conn.cursor() as cur:
-            cur.execute("""SELECT id FROM procurement_ai_assessments
+            cur.execute("""SELECT status, normalized_result FROM procurement_ai_assessments
                 WHERE procurement_id=%s AND input_fingerprint=%s
-                AND normalized_result->>'scope'=%s LIMIT 1""",
+                  AND normalized_result->>'scope'=%s
+                ORDER BY assessment_version DESC, id DESC""",
                         (procurement_id, fingerprint, SCOPE))
-            found = cur.fetchone() is not None
+            rows = cur.fetchall()
         self.conn.commit()
-        return found
+        if not rows:
+            return False
+        latest = rows[0]
+        if isinstance(latest, dict):
+            status, value = latest['status'], latest['normalized_result']
+        else:
+            status, value = latest[0], latest[1]
+        if status in ('PENDING', 'SUCCESS') or len(rows) > 1:
+            return True
+        if isinstance(value, str):
+            value = json.loads(value)
+        raw = value.get('raw_result') or {} if isinstance(value, dict) else {}
+        request = raw.get('request') or {}
+        retryable = (
+            status == 'FAILED'
+            and value.get('technical_status') == 'PROVIDER_ERROR'
+            and request.get('http_status') == 404
+            and raw.get('usage') is None
+        )
+        return not retryable
 
     def reserve(self, row, fingerprint, source):
         # is_current FALSE deliberately leaves legacy/category decisions intact.
