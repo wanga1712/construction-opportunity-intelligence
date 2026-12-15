@@ -48,6 +48,11 @@ def build_primary_input_from_wip713(
             "as_of_date": today.isoformat(),
         }
 
+    def factual_list(key: str, fallback: list[Any]) -> list[Any]:
+        """Keep explicitly supplied canonical arrays; never infer extra codes."""
+        value = row.get(key)
+        return [item for item in value if item not in (None, "")] if isinstance(value, (list, tuple)) else fallback
+
     okpd = row.get("okpd_code")
     comparisons = {"historical": stats("historical"), "current": stats("current")}
     if okpd:
@@ -68,14 +73,16 @@ def build_primary_input_from_wip713(
             "source_table": table,
             "procurement_number": row.get("contract_number"),
             "title": row.get("title"),
-            "official_description": v3_input.get("official_description"),
+            "official_description": row.get("official_description") or v3_input.get("official_description"),
+            "publication_at": row.get("publication_at"),
             "okpd_code": okpd,
             "okpd_name": row.get("okpd_name"),
-            "okpd_codes": [okpd] if okpd else [],
-            "okpd_names": [row["okpd_name"]] if okpd and row.get("okpd_name") else [],
-            "okpd_hierarchy": v3_input.get("okpd_hierarchy", []) if okpd else [],
+            "okpd_codes": factual_list("okpd_codes", [okpd] if okpd else []),
+            "okpd_names": factual_list("okpd_names", [row["okpd_name"]] if okpd and row.get("okpd_name") else []),
+            "okpd_hierarchy": factual_list("okpd_hierarchy", v3_input.get("okpd_hierarchy", []) if okpd else []),
             "source_contour": contour,
             "customer_name": row.get("customer"),
+            "customer_inn": row.get("customer_inn"),
             "initial_price": price,
             "normalized_lifecycle": row.get("crm_stage"),
             "procurement_start_at": start.isoformat() if start else None,

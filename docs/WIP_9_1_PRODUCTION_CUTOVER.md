@@ -1,6 +1,6 @@
 # WIP-9.1 ? production cutover assessment
 
-Status: `[~] BLOCKED BEFORE DEPLOYMENT`; PUBLICATION_STATUS=PENDING_AUTHORIZATION. No production service, timer, database record, source data, queue, or provider call was changed. WIP-8.4 experiment remains stopped.
+Status: `[~] IMPLEMENTATION CONTINUES; PRODUCTION CANARY BLOCKED`; PUBLICATION_STATUS=PUBLISHED. No production service, timer, database record, source data, queue, or provider call was changed. WIP-8.4 experiment remains stopped.
 
 ## Actual installed path
 
@@ -20,7 +20,7 @@ Connection used the approved production `.env` and production venv; transaction 
 
 ## Input parity and changes
 
-WIP-7.13 canonical card/model input includes publication and deadline provenance, procedure timing, customer INN, all available OKPD code/name/hierarchy, lifecycle, delivery/execution facts, historical/current exact-OKPD comparative sample statistics and source provenance. The installed CRM table currently has no official_description, customer INN, multi-OKPD fields, or publication date. The canonical PRIMARY loader only builds the single `okpd_code`/`okpd_name`, optional description and optional hierarchy; the full contract cannot be proven from current production inputs. No information has been invented.
+WIP-7.13 canonical card/model input includes publication and deadline provenance, procedure timing, customer INN, all available OKPD code/name/hierarchy, lifecycle, delivery/execution facts, historical/current exact-OKPD comparative sample statistics and source provenance. The installed CRM table currently has no official_description, customer INN, multi-OKPD fields, or publication date. The canonical PRIMARY loader now passes through factual `official_description`, `publication_at`, `customer_inn`, and OKPD arrays/hierarchy when those exact canonical fields exist. Missing optional fields remain null/empty per contract; no completeness requirement is imposed per procurement and no facts are invented. The current CRM schema does not expose those optional facts.
 
 Canonical-only changes in this assessment: `projection.canonical_fingerprint` now excludes transient `source_table/source_id` while retaining CRM procurement id and commercial facts; `store.effective_primary_result()` reads the latest accepted `primary_qualification.v2` result by namespace without relying on `is_current`. CATEGORY line remains authoritative for its own current marker. Two regression cases were added. S13 focused unit run: 12 tests passed.
 
@@ -33,3 +33,10 @@ Using the existing WIP-8.4 effective document-runtime environment, a read-only t
 No production deployment or canary is safe yet. The installed sync path does not prove a complete fresh source workset; the required WIP-7.13 fields are absent from canonical CRM rows; and PRIMARY runner code/entrypoint is absent in production. Do not start the existing legacy `--drain` wrapper in PRIMARY mode. Continue only after a factual source enrichment/sync path and complete prepared-input example can be verified without changing S7 or loosening admission rules, then deploy matching code with backup and rollback, perform a bounded real new-record canary, and verify Gonka SSE, persisted result and no repeat call before enabling the existing schedule.
 
 No new AI requests, document processing, estimate normalization, category scoring, S7 writes, production writes, service/timer changes, or queue activation were performed.
+
+
+## WIP-9.1 continuation ? optional field preservation (2026-12-15)
+
+Applied the user's clarification: optional source facts are sent whenever present; absence is represented as unknown/null and does not disqualify an otherwise admissible procurement. The v2 builder now preserves direct canonical description/publication/customer-INN fields and supplied OKPD arrays/hierarchy, falling back only to the existing WIP-7.13 description/hierarchy values. Added focused regression coverage for available and absent optional values. Targeted S13 checks: 21 passed, 7 subtests passed.
+
+Production remains gated. The established production sync does not prove a complete fresh workset or timely admission recomputation; installed CRM has no PRIMARY backend/runtime and its inactive runner points to legacy V3 drain. No eligible fresh canary identity has been confirmed through an installed PRIMARY path. Therefore no production files, records, services, timers, or provider calls were changed, and automatic qualification was not started. Next required gate is production integration of the PRIMARY worker and proof of a newly synced, admitted, deduplicated record; then the authorized bounded canary and schedule enablement can proceed.
