@@ -1,0 +1,104 @@
+{
+  "status": "PASS",
+  "eis_network_requests": 0,
+  "production_writes": 0,
+  "tests": {
+    "processes_and_post_admission_delay": {
+      "gaps_seconds": [
+        5.007763791996695,
+        5.00786452399916
+      ],
+      "starts": [
+        [
+          0,
+          44055.162117179
+        ],
+        [
+          1,
+          44060.169880971
+        ],
+        [
+          2,
+          44065.177745495
+        ]
+      ]
+    },
+    "advisory_wait": "PASS",
+    "row_wait": "PASS",
+    "slots_wait": "PASS",
+    "direct_proxy_head_redirect_fallback_retry_exception": {
+      "starts": [
+        [
+          "GET",
+          "https://zakupki.gov.ru/direct",
+          44088.522030268
+        ],
+        [
+          "GET",
+          "http://127.0.0.1/proxy",
+          44093.580114716
+        ],
+        [
+          "HEAD",
+          "https://zakupki.gov.ru/head",
+          44098.639096331
+        ],
+        [
+          "GET",
+          "https://zakupki.gov.ru/redirect",
+          44103.697805152
+        ],
+        [
+          "GET",
+          "http://127.0.0.1/redirect-target",
+          44108.75764805
+        ],
+        [
+          "GET",
+          "https://zakupki.gov.ru/exception",
+          44113.830256036
+        ],
+        [
+          "GET",
+          "https://zakupki.gov.ru/exception",
+          44118.88866428
+        ],
+        [
+          "GET",
+          "https://zakupki.gov.ru/exception",
+          44123.964281988
+        ],
+        [
+          "GET",
+          "http://127.0.0.1/proxy?url=https%3A%2F%2Fzakupki.gov.ru%2Ffile",
+          44129.038823607
+        ],
+        [
+          "GET",
+          "https://zakupki.gov.ru/file",
+          44134.098487098
+        ]
+      ],
+      "gaps_seconds": [
+        5.058084447999136,
+        5.058981614994991,
+        5.058708821001346,
+        5.0598428980010794,
+        5.072607986003277,
+        5.058408243996382,
+        5.075617708003847,
+        5.074541618996591,
+        5.059663491003448
+      ]
+    },
+    "crash_releases_row_and_slots": {
+      "gap_seconds": 5.093706628998916,
+      "exitcode": -15
+    },
+    "unavailable_pg_and_limiter_zero_requests": "PASS",
+    "real_loopback_http_and_parallel_bodies": {
+      "arrival_gap_seconds": 5.096535555996525
+    }
+  },
+  "elapsed_seconds": 111.07801598399965
+}

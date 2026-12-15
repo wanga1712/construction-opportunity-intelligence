@@ -1,0 +1,139 @@
+{
+  "status": "PASS",
+  "wire_requests": [
+    {
+      "stage": "http_wire_start",
+      "at": 1797330720.3988266,
+      "monotonic": 44398.370188455,
+      "gap_seconds": null,
+      "method": "GET"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330725.8394213,
+      "monotonic": 44403.810789573,
+      "gap_seconds": 5.440601117996266,
+      "method": "GET"
+    }
+  ],
+  "canary_events": [
+    {
+      "stage": "http_transport_start",
+      "at": 1797330720.3269083,
+      "monotonic": 44398.298238025,
+      "gap_seconds": null,
+      "method": "GET",
+      "url_sha256": "6f4858115321d0b4c789aff9a43e8caa67bc0696db6beb8bdd402b9ab70916ae"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330720.3988266,
+      "monotonic": 44398.370188455,
+      "gap_seconds": null,
+      "method": "GET"
+    },
+    {
+      "stage": "http_transport_finish",
+      "at": 1797330720.6587572,
+      "status": 200,
+      "url_sha256": "6f4858115321d0b4c789aff9a43e8caa67bc0696db6beb8bdd402b9ab70916ae"
+    },
+    {
+      "stage": "http",
+      "at": 1797330720.6685145,
+      "method": "GET",
+      "status": 200,
+      "error": null,
+      "url_sha256": "6f4858115321d0b4c789aff9a43e8caa67bc0696db6beb8bdd402b9ab70916ae",
+      "seconds": 5.426767195000139,
+      "timeout": [
+        75,
+        300
+      ],
+      "proxy": false
+    },
+    {
+      "stage": "http_boundary_canary_file",
+      "at": 1797330720.776381,
+      "file_id": 2742,
+      "bytes": 546509
+    },
+    {
+      "stage": "http_transport_start",
+      "at": 1797330725.8384948,
+      "monotonic": 44403.809788989,
+      "gap_seconds": 5.511550963994523,
+      "method": "GET",
+      "url_sha256": "419b064cbcba4c67d3ccbf928bca27298978d114794549499b1d21d3ce58ecab"
+    },
+    {
+      "stage": "http_wire_start",
+      "at": 1797330725.8394213,
+      "monotonic": 44403.810789573,
+      "gap_seconds": 5.440601117996266,
+      "method": "GET"
+    },
+    {
+      "stage": "http_transport_finish",
+      "at": 1797330725.9229984,
+      "status": 200,
+      "url_sha256": "419b064cbcba4c67d3ccbf928bca27298978d114794549499b1d21d3ce58ecab"
+    },
+    {
+      "stage": "http",
+      "at": 1797330725.933534,
+      "method": "GET",
+      "status": 200,
+      "error": null,
+      "url_sha256": "419b064cbcba4c67d3ccbf928bca27298978d114794549499b1d21d3ce58ecab",
+      "seconds": 5.156936528997903,
+      "timeout": [
+        75,
+        300
+      ],
+      "proxy": false
+    },
+    {
+      "stage": "http_boundary_canary_file",
+      "at": 1797330725.9342577,
+      "file_id": 2743,
+      "bytes": 15789
+    },
+    {
+      "stage": "http_boundary_canary_finished",
+      "at": 1797330725.9343464,
+      "requests": 2
+    }
+  ],
+  "services_before": {
+    "tender-docs-band-bronze.service": "active",
+    "tender-docs-band-gold-1.service": "active",
+    "tender-docs-band-gold-2.service": "active",
+    "tender-docs-band-silver.service": "active",
+    "tender-docs-band-wood.service": "active",
+    "tender-docs-daemon-awarded.service": "active",
+    "tender-docs-daemon-open-2.service": "active",
+    "tender-docs-daemon-open-3.service": "active",
+    "tender-docs-daemon-open.service": "active",
+    "tender-docs-eis-probe.timer": "active",
+    "tender-docs-eis-probe.service": "inactive"
+  },
+  "services_after": {
+    "tender-docs-band-bronze.service": "active",
+    "tender-docs-band-gold-1.service": "active",
+    "tender-docs-band-gold-2.service": "active",
+    "tender-docs-band-silver.service": "active",
+    "tender-docs-band-wood.service": "active",
+    "tender-docs-daemon-awarded.service": "active",
+    "tender-docs-daemon-open-2.service": "active",
+    "tender-docs-daemon-open-3.service": "active",
+    "tender-docs-daemon-open.service": "active",
+    "tender-docs-eis-probe.timer": "active",
+    "tender-docs-eis-probe.service": "inactive"
+  },
+  "runtime_hashes": {
+    "concurrency_manager.py": "4cd67885dbc14c205b5a2b68372a5650b90dd83bebbdf3bd37c88a3d26cd2596",
+    "http_client.py": "218f26c8b416809fe99e1541c3e1f496192e8a3edd67048bb1f9972dcfa8967a",
+    "http_start_boundary.py": "596d458054d75fa16e330f895f9ca68f40a470cb92de9095e3a7e93b8489113f"
+  }
+}

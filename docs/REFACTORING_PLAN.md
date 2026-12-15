@@ -13,9 +13,9 @@
 
 ## CURRENT WIP-8.4 (2026-12-15)
 
-**[!] BLOCKED: actual HTTP-start spacing remains unsafe after approved two-SQL runtime patch.**
-PostgreSQL lock/slot/fail-closed checks passed, but direct/proxy mock HTTP starts included a 4.989710-second gap; deterministic post-admission delay reproduced 0.067222 seconds. Direct live canary passed (5.002117 seconds); full safety acceptance failed. Previously active consumers restored; experimental worker inactive with blocker retained. Historical lifecycle UNKNOWN for all 484 isolated records; original 7 files and 275 rows unchanged; native targeted resume recovered queue 312 to PENDING without processing. Additional runtime correction exceeds the two SQL replacements approved. See `../WIP_8_4_SHARED_THROTTLE_RESUME.md`.
-Expected: account for all saved 484 identities and unchanged medals/Gates; native weighted claim, effective production limits, existing download/parser/raw-estimate writers; record actual timings, cache/download bytes, claim order and discrepancies. No category scoring, normalizer, AI calls, acceptance replay or schema changes. Production deployment is limited to the approved two-token shared throttle correction.
+**[~] HTTP transport boundary fix authorized; targeted no-EIS tests in progress.**
+Existing installed guard integration is newer than the canonical runtime subtree. Version exact minimal installed-runtime hunks and a small transport helper; do not overwrite installed modules from stale Git. Use the same download_throttle row and existing advisory slots, holding the row through response headers and waiting the existing 5 seconds after lock acquisition (including predecessor crash). Bodies remain outside the row lock. Preserve all limits, guard state and isolated cohort artifacts. No deployment until strict actual-transport checks pass. Existing oversized http_client.py is reduced by moving its guard logic into a small helper; unrelated decomposition is outside this WIP.
+Expected: full native 484-cohort run, timings and claim order. No AI, normalizer, category scoring, cohort recreation, schema changes or other production modifications.
 
 ## PRIOR WIP-GIT-01 (2026-12-14)
 
@@ -618,3 +618,5 @@ Python 3.13 и откат:
 - Восстановление: `sudo cp /etc/systemd/system/crm-streamlit.service.bak-20260804-python312 /etc/systemd/system/crm-streamlit.service`.
 - Затем: `sudo systemctl daemon-reload` и `sudo systemctl restart crm-streamlit`.
 - Проверка: `systemctl is-active crm-streamlit` и `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8504/`; ожидается `active` и `200`.
+
+WIP-8.4 HTTP boundary update: targeted tests PASS; installed hash-pinned patch and two-request real canary PASS (wire interval 5.440601118s); original consumers restored. Same isolated 484-cohort run resumed; full results pending. See WIP_8_4_HTTP_START_BOUNDARY_AND_FULL_RUN.md.

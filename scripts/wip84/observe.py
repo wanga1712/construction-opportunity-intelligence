@@ -3,6 +3,8 @@ import functools
 import hashlib
 import time
 import threading
+import socket
+import ssl
 from context import ART, STOP_NETWORK, event
 
 
@@ -33,6 +35,27 @@ def install_http(http, canary=False):
     from document_processor.eis_rate_limit_guard import EisRateLimitBlocked, EisGuardUnavailable
     transport_lock = threading.Lock()
     starts = []
+    wire_starts = []
+    active = threading.local()
+    def observe_wire(original):
+        def sendall(sock, data, *args, **kwargs):
+            raw = bytes(data)
+            if getattr(active, 'value', False) and raw.startswith((b'GET ', b'HEAD ', b'POST ', b'PUT ', b'DELETE ', b'OPTIONS ', b'PATCH ')):
+                with transport_lock:
+                    now = time.monotonic()
+                    gap = now-wire_starts[-1] if wire_starts else None
+                    if STOP_NETWORK.is_set() or (gap is not None and gap < 5):
+                        STOP_NETWORK.set()
+                        event('http_wire_interval_violation', gap_seconds=gap)
+                        raise EisRateLimitBlocked()
+                    wire_starts.append(now)
+                    event('http_wire_start', monotonic=now, gap_seconds=gap,
+                          method=raw.split(b' ',1)[0].decode('ascii'))
+            return original(sock, data, *args, **kwargs)
+        return sendall
+    # Plain socket and TLS plaintext boundaries; no scheduling or admission here.
+    socket.socket.sendall = observe_wire(socket.socket.sendall)
+    ssl.SSLSocket.sendall = observe_wire(ssl.SSLSocket.sendall)
     def actual_request(transport, prepared, **kwargs):
         method, url = prepared.method, prepared.url
         # Observe the native transport boundary; never sleep or grant slots here.
@@ -51,7 +74,11 @@ def install_http(http, canary=False):
             starts.append(now)
             event('http_transport_start', monotonic=now, gap_seconds=gap,
                   method=method, url_sha256=hashlib.sha256(url.encode()).hexdigest())
-        response = transport(prepared, **kwargs)
+        active.value = True
+        try:
+            response = transport(prepared, **kwargs)
+        finally:
+            active.value = False
         event('http_transport_finish', status=response.status_code,
               url_sha256=hashlib.sha256(url.encode()).hexdigest())
         if response.status_code in (403, 429):
@@ -60,10 +87,10 @@ def install_http(http, canary=False):
         return response
     for adapter in set(http.session.adapters.values()):
         assert adapter.max_retries.total == 0, 'Unobserved transport retries are forbidden'
-        original_send = adapter.send
+        original_send = adapter._eis_transport_send
         def send(prepared, _send=original_send, **kwargs):
             return actual_request(_send, prepared, **kwargs)
-        adapter.send = send
+        adapter._eis_transport_send = send
     original = http._request
     def request(method, url, **kwargs):
         if STOP_NETWORK.is_set():

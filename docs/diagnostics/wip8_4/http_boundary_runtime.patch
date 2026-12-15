@@ -1,0 +1,215 @@
+--- a/document_processor/concurrency_manager.py
++++ b/document_processor/concurrency_manager.py
+@@ -78,7 +78,6 @@
+                         time.sleep(0.5)
+                 cur.execute("SELECT pg_advisory_unlock(13000)")
+                 global_queue_locked = False
+-                self._throttle(cur)
+             yield
+         finally:
+             if conn:
+@@ -137,17 +136,35 @@
+     def is_eis_blocked(self) -> bool:
+         return self.guard.is_blocked()
+ 
+-    def _throttle(self, cur):
+-        """Enforce one server-wide request start interval."""
+-        cur.execute("BEGIN")
+-        cur.execute(
+-            "SELECT last_start_at FROM download_throttle WHERE id = 1 FOR UPDATE"
+-        )
+-        row = cur.fetchone()
+-        if row:
+-            cur.execute("SELECT EXTRACT(EPOCH FROM (clock_timestamp() - %s))", (row[0],))
+-            elapsed = float(cur.fetchone()[0])
+-            if elapsed < self.stagger_interval:
+-                time.sleep(self.stagger_interval - elapsed)
+-        cur.execute("UPDATE download_throttle SET last_start_at = clock_timestamp() WHERE id = 1")
+-        cur.execute("COMMIT")
++    @contextmanager
++    def http_start_slot(self):
++        """Serialize real HTTP starts through headers using the existing row.
++
++        Always wait a full stagger after obtaining the row lock. Thus even a
++        killed predecessor (whose transaction rolls back) cannot compress starts.
++        Bodies stream outside this context; no second limiter or state is used.
++        """
++        conn = self._get_connection()
++        try:
++            conn.autocommit = False
++            with conn.cursor() as cur:
++                cur.execute("SELECT last_start_at FROM download_throttle WHERE id = 1 FOR UPDATE")
++                locked_at = time.monotonic()
++                row = cur.fetchone()
++                if not row or row[0] is None:
++                    raise RuntimeError("Shared download_throttle row unavailable")
++                cur.execute("SELECT EXTRACT(EPOCH FROM (clock_timestamp() - %s))", (row[0],))
++                elapsed = float(cur.fetchone()[0])
++                wait = max(self.stagger_interval, self.stagger_interval - elapsed)
++                deadline = locked_at + wait
++                while time.monotonic() < deadline:
++                    time.sleep(deadline - time.monotonic())
++                # Fail closed if PostgreSQL was lost while sleeping.
++                cur.execute("SELECT 1")
++                try:
++                    yield
++                finally:
++                    cur.execute("UPDATE download_throttle SET last_start_at = clock_timestamp() WHERE id = 1")
++                    conn.commit()
++        finally:
++            conn.close()
+--- a/document_processor/http_client.py
++++ b/document_processor/http_client.py
+@@ -74,6 +74,8 @@
+             session.mount("https://", adapter)
+         except Exception as exc:
+             self.logger.warning(f"Could not create SSLAdapter: {exc}")
++        from .http_start_boundary import install_transport_boundary
++        install_transport_boundary(self, session)
+         return session
+ 
+     def _is_zakupki_download(self, url: str) -> bool:
+@@ -109,67 +111,10 @@
+         eis_url: Optional[str] = None,
+         **kwargs,
+     ):
+-        """Execute one HTTP request; 429 raises immediately without retry."""
+-        guarded_url = eis_url or url
+-        if not self._is_zakupki_download(guarded_url):
++        """All HTTP hops are guarded at HTTPAdapter.send, including redirects."""
++        from .http_start_boundary import request_context
++        with request_context(request_type, eis_url or url):
+             return self.session.request(method, url, **kwargs)
+-
+-        event_id = 0
+-        started = time.monotonic()
+-        start_acquired = False
+-        with self._request_gate(request_type):
+-            self.guard.ensure_request_allowed(request_type)
+-            event_id = self.guard.record_request_start(
+-                request_type,
+-                guarded_url,
+-                get_current_eis_concurrency(),
+-            )
+-            try:
+-                start_acquired = self._acquire_download_start(guarded_url)
+-                response = self.session.request(method, url, **kwargs)
+-            except Exception as exc:
+-                self.guard.record_request_finish(
+-                    event_id,
+-                    None,
+-                    duration_ms=int((time.monotonic() - started) * 1000),
+-                    error_class=type(exc).__name__,
+-                )
+-                raise
+-            finally:
+-                self._release_download_start(start_acquired)
+-
+-        duration_ms = int((time.monotonic() - started) * 1000)
+-        if response.status_code == 429:
+-            retry_after = parse_retry_after(response.headers.get("Retry-After"))
+-            try:
+-                body_sample = (response.text or "")[:4096]
+-            except Exception:
+-                body_sample = ""
+-            xid = extract_xid(body_sample)
+-            response_headers = dict(response.headers)
+-            self.guard.record_request_finish(
+-                event_id,
+-                429,
+-                duration_ms=duration_ms,
+-                xid=xid,
+-                retry_after=retry_after,
+-            )
+-            self.guard.record_429(
+-                guarded_url,
+-                retry_after,
+-                xid,
+-                get_current_eis_concurrency(),
+-            )
+-            response.close()
+-            raise EisRateLimited(
+-                guarded_url, retry_after, xid, response_headers
+-            )
+-        self.guard.record_request_finish(
+-            event_id,
+-            response.status_code,
+-            duration_ms=duration_ms,
+-        )
+-        return response
+ 
+     def request_head(self, url: str, request_type: str = "HEAD", **kwargs):
+         return self._request("HEAD", url, request_type=request_type, **kwargs)
+--- a/document_processor/http_start_boundary.py
++++ b/document_processor/http_start_boundary.py
+@@ -0,0 +1,70 @@
++"""Shared HTTP adapter boundary; PostgreSQL lock ends at response headers."""
++import contextvars
++import time
++from contextlib import contextmanager
++
++from .concurrency_manager import get_current_eis_concurrency
++from .eis_rate_limit_guard import (EisRateLimited, extract_xid, is_eis_url,
++                                   parse_retry_after)
++
++_REQUEST = contextvars.ContextVar("eis_http_request", default=("DOWNLOAD", None))
++
++
++@contextmanager
++def request_context(request_type, guarded_url):
++    token = _REQUEST.set((request_type, guarded_url))
++    try:
++        yield
++    finally:
++        _REQUEST.reset(token)
++
++
++def install_transport_boundary(client, session):
++    for adapter in set(session.adapters.values()):
++        if adapter.max_retries.total != 0:
++            raise RuntimeError("EIS transport must not contain hidden retries")
++        adapter._eis_transport_send = adapter.send
++
++        def send(prepared, _adapter=adapter, **kwargs):
++            request_type, source_url = _REQUEST.get()
++            guarded_url = source_url if is_eis_url(source_url or "") else prepared.url
++            if not is_eis_url(guarded_url):
++                return _adapter._eis_transport_send(prepared, **kwargs)
++            coordinator = getattr(client._request_gate, "__self__", None)
++            if not callable(getattr(coordinator, "http_start_slot", None)):
++                raise RuntimeError("Shared EIS transport coordinator unavailable")
++            with client._request_gate(request_type):
++                acquired = client._acquire_download_start(guarded_url)
++                try:
++                    with coordinator.http_start_slot():
++                        # Re-check after every lock wait, for redirects/retries too.
++                        client.guard.ensure_request_allowed(request_type)
++                        event_id = client.guard.record_request_start(
++                            request_type, guarded_url, get_current_eis_concurrency())
++                        started = time.monotonic()
++                        try:
++                            response = _adapter._eis_transport_send(prepared, **kwargs)
++                        except BaseException as exc:
++                            client.guard.record_request_finish(event_id, None,
++                                duration_ms=int((time.monotonic()-started)*1000),
++                                error_class=type(exc).__name__)
++                            raise
++                        # HTTPAdapter.send returns at headers, before streamed body.
++                        duration = int((time.monotonic()-started)*1000)
++                        if response.status_code == 429:
++                            retry_after = parse_retry_after(response.headers.get("Retry-After"))
++                            # Never consume a potentially large streamed body under the lock.
++                            xid = extract_xid(response.headers.get("X-Request-ID", ""))
++                            client.guard.record_request_finish(event_id, 429,
++                                duration_ms=duration, xid=xid, retry_after=retry_after)
++                            client.guard.record_429(guarded_url, retry_after, xid,
++                                                   get_current_eis_concurrency())
++                            headers = dict(response.headers)
++                            response.close()
++                            raise EisRateLimited(guarded_url, retry_after, xid, headers)
++                        client.guard.record_request_finish(event_id, response.status_code,
++                                                          duration_ms=duration)
++                        return response
++                finally:
++                    client._release_download_start(acquired)
++        adapter.send = send

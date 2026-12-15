@@ -54,7 +54,10 @@ def main():
     rows = query(DB, "SELECT count(*) AS rows,count(DISTINCT procurement_id) AS procurements,"
         "count(DISTINCT (procurement_id,source_identity)) AS source_documents,"
         "count(*) FILTER(WHERE category_code IS NOT NULL) AS categorized_rows FROM structured_estimate_rows")[0]
-    summary = dict(status='BLOCKED_INCOMPLETE', cohort=484,
+    active_statuses = {'PENDING','PRE_RESEARCH_WAITING','CLAIMED','PROCESSING','RESEARCHING'}
+    blockers = [json.loads(p.read_text()) for p in [ART/'network-blocker.json', ART/'http-start-boundary-blocker.json'] if p.exists()]
+    finished = not any(q['status'] in active_statuses for q in queues)
+    summary = dict(status=('COMPLETED' if finished else 'BLOCKED_INCOMPLETE' if blockers else 'RUNNING'), cohort=484,
         medals=dict(collections.Counter(q['current_effective_medal'] for q in queues)),
         characters=dict(collections.Counter(q['procurement_character'] for q in queues)),
         quality_gates=dict(collections.Counter(x['expected']['quality_status'] for x in cohort)),
@@ -62,18 +65,21 @@ def main():
         claims=claims, files=files, raw_rows=rows, stages=stages,
         http_requests=len(reqs), http_statuses=dict(collections.Counter(str(x['http_status']) for x in reqs)),
         request_telemetry_bytes=sum(x.get('bytes_received') or 0 for x in reqs),
-        download_bytes=query(DB, "SELECT sum(file_size_bytes) AS bytes FROM document_files WHERE id BETWEEN 1820 AND 1826")[0]['bytes'],
+        download_bytes=query(DB, "SELECT sum(file_size_bytes) AS bytes FROM document_files WHERE local_path IS NOT NULL AND local_deleted_at IS NULL")[0]['bytes'],
         raw_rows_events=sum(e.get('rows',0) for e in events if e['stage']=='raw_rows'),
         raw_extraction_errors=[e for e in events if e['stage']=='raw_rows_error'],
-        network_blocker=json.loads((ART / 'network-blocker.json').read_text()))
+        network_blocker=blockers,
+        wire_starts=[e for e in events if e['stage']=='http_wire_start'],
+        wire_violations=[e for e in events if e['stage']=='http_wire_interval_violation'],
+        elapsed_wall_seconds=events[-1]['at']-first)
     dest=ROOT / 'docs/diagnostics/wip8_4'
     dest.mkdir(parents=True, exist_ok=True)
     for name,value in [('summary.json',summary),('cohort_queue_484.json',queues),
                         ('claim_order.json',claims),('eis_request_evidence.json',reqs)]:
         (dest / name).write_text(json.dumps(value,ensure_ascii=False,indent=2,default=str))
     for name in ['events.jsonl','runtime_hashes.json','network-blocker.json']:
-        shutil.copy2(ART / name,dest / name)
-    print(json.dumps(summary,ensure_ascii=False,default=str))
+        if (ART / name).exists(): shutil.copy2(ART / name,dest / name)
+    print(json.dumps({k:v for k,v in summary.items() if k not in ('claims','wire_starts')},ensure_ascii=False,default=str))
 
 
 if __name__ == '__main__':
