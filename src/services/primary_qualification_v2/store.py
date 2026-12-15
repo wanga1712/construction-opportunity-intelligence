@@ -83,3 +83,27 @@ class AssessmentStore:
             if cur.rowcount != 1:
                 raise RuntimeError("primary assessment reservation was not updated")
         self.conn.commit()
+
+
+def effective_primary_result(connection, procurement_id):
+    """Return the latest accepted PRIMARY result, independent of is_current.
+
+    CATEGORY owns the legacy current-row marker. PRIMARY stays append-only and
+    is read by its explicit namespace so the two result lines cannot overwrite
+    or hide one another.
+    """
+    with connection.cursor() as cur:
+        cur.execute("""SELECT normalized_result FROM procurement_ai_assessments
+            WHERE procurement_id=%s
+              AND normalized_result->>'scope'=%s
+              AND normalized_result->>'accepted'='true'
+              AND status='SUCCESS'
+            ORDER BY assessment_version DESC, id DESC LIMIT 1""",
+                    (procurement_id, SCOPE))
+        row = cur.fetchone()
+    if row is None:
+        return None
+    value = scalar(row)
+    if isinstance(value, str):
+        return json.loads(value)
+    return value

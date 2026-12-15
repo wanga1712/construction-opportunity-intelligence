@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 from src.services.primary_qualification_v2.projection import canonical_fingerprint, project_result
 from src.services.primary_qualification_v2.worker import process_candidate
-from src.services.primary_qualification_v2.store import AssessmentStore
+from src.services.primary_qualification_v2.store import AssessmentStore, effective_primary_result
 
 
 class MemoryStore:
@@ -55,6 +55,24 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.run_one(), "cached")
         self.qualifier.assert_called_once()
         self.builder.assert_called_once()
+
+    def test_physical_partition_move_keeps_same_business_fingerprint(self):
+        before = canonical_fingerprint(self.row)
+        moved = dict(self.row, source_table="reestr_contract_44_fz_awarded", source_id=91)
+        self.assertEqual(before, canonical_fingerprint(moved))
+        changed = dict(moved, end_date="2027-01-20")
+        self.assertNotEqual(before, canonical_fingerprint(changed))
+
+    def test_primary_consumer_reads_namespace_without_current_marker(self):
+        conn = MagicMock()
+        cur = conn.cursor.return_value.__enter__.return_value
+        expected = {"scope": "primary_qualification.v2", "accepted": True}
+        cur.fetchone.return_value = (expected,)
+        self.assertEqual(effective_primary_result(conn, 19), expected)
+        sql, params = cur.execute.call_args.args
+        self.assertIn("normalized_result->>'scope'", sql)
+        self.assertNotIn("is_current", sql)
+        self.assertEqual(params, (19, "primary_qualification.v2"))
 
     def test_changed_source_creates_separate_history(self):
         self.run_one()

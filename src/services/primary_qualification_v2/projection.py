@@ -14,11 +14,15 @@ PROMPT_SHA = hashlib.sha256(SYSTEM_PROMPT_V2.encode()).hexdigest()
 
 def canonical_fingerprint(row):
     """Only source facts: sync timestamps and the assessment clock are not changes."""
+    # Procurement id and commercial facts survive a physical source-partition
+    # move. Keep source_table/source_id in provenance, never in the identity
+    # fingerprint, so an unchanged procurement cannot trigger another paid call.
     fields = (
-        "source_table", "source_id", "contract_number", "auction_name", "initial_price",
-        "customer", "okpd_code", "okpd_name", "start_date", "end_date",
-        "delivery_start_date", "delivery_end_date", "crm_stage", "source_status",
-        "deadline_trust", "commercial_window_state", "official_description",
+        "id", "contract_number", "auction_name", "initial_price", "customer",
+        "customer_inn", "okpd_code", "okpd_name", "okpd_codes", "okpd_names",
+        "okpd_hierarchy", "start_date", "end_date", "delivery_start_date",
+        "delivery_end_date", "crm_stage", "source_status", "deadline_trust",
+        "commercial_window_state", "official_description",
     )
     facts = {key: row.get(key) for key in fields}
     facts.update(model=MODEL, prompt=PROMPT_SHA, contract=SCOPE)
