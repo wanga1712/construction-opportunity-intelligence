@@ -11,11 +11,13 @@
 - Размер рабочего Python-модуля: до 300 строк — желательно; 300–450 допустимо при цельности; свыше 450 требуется записанное объяснение или декомпозиция.
 - Изменение поведения сначала фиксируется тестом или явно записанным ожидаемым результатом.
 
-## CURRENT WIP-8.4 (2026-12-15)
+## PRIOR WIP-8.4 (2026-12-15)
 
-**[~] HTTP transport boundary fix authorized; targeted no-EIS tests in progress.**
-Existing installed guard integration is newer than the canonical runtime subtree. Version exact minimal installed-runtime hunks and a small transport helper; do not overwrite installed modules from stale Git. Use the same download_throttle row and existing advisory slots, holding the row through response headers and waiting the existing 5 seconds after lock acquisition (including predecessor crash). Bodies remain outside the row lock. Preserve all limits, guard state and isolated cohort artifacts. No deployment until strict actual-transport checks pass. Existing oversized http_client.py is reduced by moving its guard logic into a small helper; unrelated decomposition is outside this WIP.
-Expected: full native 484-cohort run, timings and claim order. No AI, normalizer, category scoring, cohort recreation, schema changes or other production modifications.
+**[~] PARTIALLY COMPLETED at requested safe boundary.** HTTP transport boundary work and full native 484-cohort run remain incomplete. The existing worker was allowed to finish queue task 249 (procurement 488299; SILVER), including parse/extract and result persistence; the existing graceful STOP check then exited before another claim. No queue reset or artifact cleanup occurred. Existing cohort, downloaded files, parser results, rows and accumulated telemetry were retained. Worker is inactive. Local commit `0095d4817649e17edaaddf4040d49bd73c13aefa` records the boundary; push is blocked because the configured GitHub key is read-only.
+
+## CURRENT WIP-8.4.1 (2026-12-15)
+
+**[~] Commercial lifecycle replay - current stage.** Existing isolated 484 cohort and saved `primary_qualification.v2` manifest were used (SHA-256 `2f3baf91c7121d3169f1a4f3cc27b94438f9f9d04ec495cbdc5b35fef5ebcb14`; medal counts 10/156/41/277). The existing `crm-v3-daily-medal-reevaluation.reevaluate_opportunity` was executed at controlled UTC 06:00 for each date 2026-12-03..15: 6,292 evaluations, all skipped as `no_frozen_semantic_hypothesis`, zero medal/relevance changes and zero Qwen calls. V2 has `procurement_character` and categorical medal, but no V3 semantic `category_code` or numeric baseline. No inference/conversion was made. Probe evidence retained at `/data/tender-documents/wip84-20261215/commercial-replay/wip841_bot_probe.json`. S7 historical lifecycle extraction and a valid V2-to-runtime adapter remain unresolved; without them a truthful replay is blocked. Never write production commercial state. Unknown history remains UNKNOWN.
 
 ## PRIOR WIP-GIT-01 (2026-12-14)
 
