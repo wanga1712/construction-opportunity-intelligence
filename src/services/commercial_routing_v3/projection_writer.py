@@ -681,8 +681,24 @@ def _pull_source_rows(
             # successful cycle (WIP=S7-S13-LIFECYCLE-SYNC-1 section 5).
             if stage == SourceStage.WAITING_SOURCE_OUTCOME and "223" in table:
                 wm_clause = "WHERE c.end_date >= current_date"
+                params = None
             else:
-                wm_clause = "WHERE c.updated_at > %(owm)s" if open_watermark is not None else ""
+                # Refresh current canonical lifecycle facts even when S7's
+                # updated_at is old or absent. Also reconcile every CRM-linked
+                # source id so status/deadline changes are not hidden by a
+                # stale incremental watermark.
+                linked = crm_db.execute_query(
+                    "SELECT source_id FROM crm_procurements WHERE source_table = %s AND source_id IS NOT NULL",
+                    (table,),
+                ) or []
+                linked_ids = [int((dict(r) if not isinstance(r, dict) else r)["source_id"]) for r in linked]
+                wm_clause = (
+                    "WHERE (c.end_date >= current_date OR c.end_date IS NULL "
+                    "OR c.id = ANY(%(linked_ids)s) OR c.updated_at > %(owm)s)"
+                    if open_watermark is not None else
+                    "WHERE (c.end_date >= current_date OR c.end_date IS NULL OR c.id = ANY(%(linked_ids)s))"
+                )
+                params = {"linked_ids": linked_ids, **({"owm": open_watermark} if open_watermark is not None else {})}
             sql = f"""
                 SELECT
                     c.id AS source_id,
@@ -708,12 +724,8 @@ def _pull_source_rows(
             """
             rows = _tender_dicts(
                 tender_db, sql,
-                (
-                    {"owm": open_watermark}
-                    if open_watermark is not None
-                    and not (stage == SourceStage.WAITING_SOURCE_OUTCOME and "223" in table)
-                    else None
-                ),
+                params if stage != SourceStage.WAITING_SOURCE_OUTCOME or "223" not in table
+                else None,
             )
             for row in rows:
                 row["source_table"] = table

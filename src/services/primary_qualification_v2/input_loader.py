@@ -13,6 +13,9 @@ def candidates(conn, procurement_id=None):
             JOIN crm_procurement_scope_authority a ON a.procurement_id=p.id
             WHERE a.admission_state='ELIGIBLE'
               AND a.admission_policy_version='BUSINESS_RESEARCH_ADMISSION_V2'
+              AND p.source_table IN ('reestr_contract_44_fz', 'reestr_contract_223_fz')
+              AND p.crm_stage='torgi'
+              AND p.end_date >= CURRENT_DATE
               AND NOT coalesce(p.manual_override, FALSE)
               AND (%s::bigint IS NULL OR p.id=%s)
             ORDER BY p.id
