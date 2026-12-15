@@ -49,7 +49,7 @@ account, host, credential или key path. Запрещено пробовать
 
 Historical Windows checkout statements below are superseded by WIP-GIT-01 above.
 The approved existing SSH alias was re-confirmed as `s13` on 2026-12-14;
-older claims that it is absent are stale. GitHub SSH deploy access is read-only.
+older claims that it is absent are stale. The previous GitHub key is read-only and remains untouched. Persistent write access is provided by the repository-specific S13 Deploy Key documented below; its fingerprint and write capability were verified on 2026-12-15.
 
 
 Canonical GitHub repository:
