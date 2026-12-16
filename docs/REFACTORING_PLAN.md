@@ -23,8 +23,38 @@ S7 was queried through the existing effective document runtime, in a read-only t
 
 The approved PRIMARY quality-medal decay rule and a numeric minimum commercial-window threshold do not exist in current executable policy; these are explicit runtime gaps. The bot therefore preserves PRIMARY medals and reports current submission relevance separately. Document queue priority changes are zero (medals did not change); document queue was not reset or resumed. Queue remaining-work count has not yet been reconciled. Existing WIP-8.4 documents, parsing results, estimates and metrics remain preserved. Replay artifacts: `/data/tender-documents/wip84-20261215/commercial-replay/wip841_s7_snapshot.json` and `wip841_primary_replay.json`. This is a retrospective controlled experiment, not a claim about historical operational decisions. No production writes, AI calls, or mass document processing occurred. Report: `docs/WIP_8_4_1_COMMERCIAL_REPLAY.md`.
 
-## CURRENT WIP-9.2.1 ? ????????????? ????? S13 (2026-12-16)
-**[~] Макет переработан по замечаниям; ожидается повторное визуальное согласование.** Новый экран 1920×1080 построен вокруг сквозной полосовой воронки одной когорты с отдельным учётом старого остатка и 30% вертикальной панелью аппаратных показателей. Числа тестовые, данные/службы production не подключены; киоск не менялся. Артефакты: `deploy/s13/kiosk/mockups/wip92_1_dispatch_mockup.html`, `docs/evidence/wip92-1-layout-mockup.png`.
+## CURRENT WIP-9.2.1 — production-метрики и физический киоск (2026-12-16)
+
+**[~] Реальные метрики подключены, экран внедрён на S13; приёмка ограничена отсутствующей историей входа и противоречивой телеметрией очереди.** Принятая компоновка `349e34ada644ced2f6cf4ee9c7bb1f1e5c84c027` сохранена. Физический экран 1920×1080: `docs/evidence/wip92-1-physical-screen-20261216.png`. Production-файл `/usr/local/bin/s13_kiosk_main.html`; `s13-dashboard3.service` и `s13-kiosk.service` активны. До каждого внедрения сохранена копия экрана в `/var/lib/crm-system-health/cutover-backups/wip921-20261216-final*/`. PRIMARY timer и документные службы не изменялись; очереди и коммерческие правила не менялись.
+
+### Сверка на 2026-12-16 11:17 MSK
+
+Единица этапов — **уникальный CRM procurement ID**, не jobs/attempts. Сегодняшняя когорта: 2 ID, 44-ФЗ — 1, 223-ФЗ — 1. Источник — `crm_procurements` по `crm_created_at` между `current_date` и следующим днём; эта когорта отображается как новые CRM ID сегодня, но не доказывает момент появления записи в S7. Текущие этапные состояния соединяются по canonical CRM ID с `crm_procurement_scope_authority`, последним `primary_qualification.v2`, последним заданием `document_processing_queue`, `structured_estimate_rows`, `estimate_row_normalization_procurements` и `crm_procurement_category_opportunities`. Прошедший этап считается по фактическому состоянию уникального ID; остаток — не прошедшие этап ID; working/error/excluded выводятся отдельно. Повторные попытки не увеличивают число закупок.
+
+| Этап | Прошло (44-ФЗ / 223-ФЗ) | Работа / ожидание | Ошибка / отсев | Осталось |
+|---|---:|---:|---:|---:|
+| Получение CRM ID сегодня | 2 (1 / 1) | 0 / 0 | 0 / 0 | 0 |
+| Коммерческий допуск | 2 (1 / 1) | 0 / 0 | 0 / 0 | 0 |
+| Gonka PRIMARY | 2 (1 / 1) | 0 / 0 | 0 / 0 | 0 |
+| Скачивание | 0 (0 / 0) | 0 / 2 | 0 / 0 | 2 |
+| Парсинг | 0 (0 / 0) | 0 / 2 | 0 / 0 | 2 |
+| Категории | 0 (0 / 0) | 0 / 2 | 0 / 0 | 2 |
+| Нормализация | 0 (0 / 0) | 0 / 2 | 0 / 0 | 2 |
+| Активная проекция CRM | 0 (0 / 0) | 0 / 2 | 0 / 0 | 2 |
+
+У Gonka первоначальные медали: BRONZE — 2; GOLD/SILVER/WOOD — 0. Quality Gate: PASS — 1, REVIEW — 1, INVALID — 0. REVIEW не является отсевом; INVALID учитывается ошибкой квалификации. Коммерческий отсев — 0. Разыгранных ID в сегодняшней когорте — 0. Новых активных карточек CRM — 0; подтверждённых возможностей/категорий — 0; стоимость — UNKNOWN. Ещё две закупки ожидают документный этап; категории, нормализация и активная коммерческая проекция не создают видимость завершённой обработки.
+
+S7: последняя успешная синхронизация — 06:52:22 MSK. Суточные новые и обновлённые уникальные закупки — UNKNOWN: `crm_sync_jobs.processed_count/updated_count` не является журналом уникальных изменений по событиям. Переходящий остаток на начало суток и история до активации мониторинга — UNKNOWN, не восстановлены предположениями. Устойчивый SQLite-журнал `/var/lib/crm-system-health/kiosk-stage-events.sqlite3` сохраняет baseline и только замеченные с 10:23 MSK переходы; события до первого baseline недоступны.
+
+### Runtime и аппаратный снимок
+
+На снимке: 17 записей `PROCESSING` для 17 закупок, 0 с действующей lease и 0 heartbeat младше 5 минут; одновременно фактически активны 9 из 9 document workers. Это несогласованная телеметрия: записи помечены на экране `PROCESSING без аренды`, но одного статуса очереди недостаточно, чтобы утверждать, что все они выполняются или зависли. Очереди/workers не сбрасывались и не перезапускались. Поиск категорий выключен (`crm-v3-autonomous-worker.service` inactive/disabled), нормализация `OFF`; массовая документная обработка этим WIP не включалась.
+
+Экран использует существующие collectors S13: CPU по логическим процессорам и 15-минутная история; доступные package/core температуры; GPU/VRAM/датчики; RAM/swap; отдельные физические диски и mountpoints. Недоступные core sensors, SMART, throughput или другие датчики показываются UNKNOWN. На финальном снимке: CPU 12%, 2.26 GHz, package 40 °C; RAM 4.3/31.3 GB, swap 0.1 GB; GPU 0%, 175/6144 MB, 37 °C, 300 MHz, 19.6 W, вентилятор 29%; sda Samsung 870 QVO 1 TB — 53%, sdb WDC 0.75 TB — 0%, sdc TS240GSSD220S 0.24 TB — 14%. Коллектор сообщил 567 ms, API-обновление 1,633 ms; кэш collector — 30 s, экран опрашивает API раз в 5 s. Это стоимость наблюдения одного снимка, не постоянная загрузка CPU.
+
+Граница суток: PostgreSQL и приложение используют `Europe/Moscow`; выборка опирается на `current_date`, event journal — на дату `ZoneInfo('Europe/Moscow')`. Настройки и формулы согласованы, но фактическое наблюдение перехода через полночь ещё не выполнено. Следующая смена даты должна обнулить суточную когорту и сохранить общий журнал; переходящий backlog остаётся UNKNOWN до появления исходной истории.
+
+**Ограничение приёмки:** экран production и все доступные показатели сверены на одном снимке, но недоступны точный суточный S7 ingress, исходный backlog на начало суток и подтверждение фактического завершения каждого из 17 PROCESSING заданий. Эти ограничения показаны явно; исторические значения не синтезировались.
 
 ## WIP-9.1 (2026-12-15) ? CLOSED WITH PRODUCTION ACCEPTANCE
 
