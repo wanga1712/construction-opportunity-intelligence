@@ -7,7 +7,7 @@ dashboard = bin_dir / 's13_dashboard3.py'
 source = dashboard.read_text()
 backup = Path('/var/backups/s13-kiosk') / time.strftime('%Y%m%dT%H%M%S')
 backup.mkdir(parents=True, exist_ok=True)
-for name in ('s13_dashboard3.py', 's13_kiosk_main.html'):
+for name in ('s13_dashboard3.py', 's13_kiosk_main.html', 's13_kiosk_wip92_metrics.py'):
     shutil.copy2(bin_dir / name, backup / name)
 imp = 'from s13_kiosk_wip92_metrics import collect_metrics'
 if imp not in source:

@@ -88,13 +88,24 @@ def collect_metrics():
             pid=int(r[0]); law={"LAW44":"44-ФЗ","LAW223":"223-ФЗ"}.get(r[1],"UNKNOWN"); d=docs.get(pid,{})
             quality=r[9].upper(); primary="INVALID" if quality=="INVALID" else r[7].upper(); queue=d.get("queue","")
             current=int(r[11] or 0); active=int(r[12] or 0)
+            admitted=r[3]=="BUSINESS_RESEARCH_ADMISSION_V2" and r[2].upper() in ("ELIGIBLE","ADMITTED","PASS","ALLOW")
+            pstate=primary if primary in ("SUCCESS","COMPLETED","RUNNING","PROCESSING","FAILED","INVALID") else ("WAITING" if admitted else "NOT_RECEIVED")
+            qstate=queue or "NOT_RECEIVED"
+            live_lease=bool(d.get("lease")) and d.get("lease") > datetime.now(TZ).isoformat()
+            fresh_hb=bool(d.get("heartbeat")) and d.get("heartbeat") > (datetime.now(TZ)-__import__("datetime").timedelta(minutes=5)).isoformat()
+            if qstate=="PROCESSING" and not (live_lease or fresh_hb): qstate="STALE"
+            if d.get("rows",0)>0: parse_state="DONE"
+            elif qstate in ("COMPLETED","SUCCESS","FAILED"): parse_state="ERROR"
+            elif qstate in ("PROCESSING","RUNNING"): parse_state="RUNNING"
+            else: parse_state="NOT_RECEIVED"
+            cat_state="DONE" if current else ("NOT_RECEIVED" if not d.get("rows",0) else "DISABLED")
+            norm=d.get("normalization","")
+            norm_state=norm if norm else ("NOT_RECEIVED" if not d.get("rows",0) else "DISABLED")
+            crm_state="ACTIVE" if active else ("NOT_RECEIVED" if not current else "WAITING")
             rdict={"id":pid,"law":law,"stages":{
               "sync":"PRESENT","admission":r[2].upper() if r[3]=="BUSINESS_RESEARCH_ADMISSION_V2" else "UNKNOWN",
-              "primary":primary or "WAITING","download":queue or "WAITING",
-              "parse":"DONE" if d.get("rows",0)>0 else ("ERROR" if queue=="FAILED" else "WAITING"),
-              "category":"DONE" if current else "WAITING",
-              "normalization":d.get("normalization") or ("NOT_REQUIRED" if not d.get("rows") else "WAITING"),
-              "crm":"ACTIVE" if active else "WAITING"}}
+              "primary":pstate,"download":qstate,"parse":parse_state,
+              "category":cat_state,"normalization":norm_state,"crm":crm_state}}
             rdict["document"]=d; records_stage=rdict
             for name,state in rdict["stages"].items():
                 counts.setdefault(name,{"passed":0,"working":0,"waiting":0,"error":0,"excluded":0,"laws":{"44-ФЗ":0,"223-ФЗ":0,"UNKNOWN":0},"passed_laws":{"44-ФЗ":0,"223-ФЗ":0,"UNKNOWN":0}})
@@ -103,7 +114,8 @@ def collect_metrics():
                 elif state in ("RUNNING","PROCESSING","IN_PROGRESS"): z["working"]+=1
                 elif state in ("FAILED","ERROR","INVALID","STALE"): z["error"]+=1
                 elif state in ("OUT_OF_PROFILE","REJECTED","EXCLUDED"): z["excluded"]+=1
-                else: z["waiting"]+=1
+                elif state=="WAITING": z["waiting"]+=1
+                elif state in ("NOT_RECEIVED","DISABLED","UNKNOWN"): z.setdefault(state.lower(),0); z[state.lower()]+=1
                 z["laws"][law if law in z["laws"] else "UNKNOWN"]+=1
                 if state in ("SUCCESS","COMPLETED","DONE","PRESENT","ELIGIBLE","ACTIVE","NO_DOCUMENT_RESEARCH"): z["passed_laws"][law if law in z["passed_laws"] else "UNKNOWN"]+=1
         events,first=_event_journal([{
@@ -155,12 +167,8 @@ def collect_metrics():
             if jr: data["s7"].update({"status":jr[0][0],"time":jr[0][1],"new_unique":None,"updated_unique":None})
         except Exception:
             pass
-        try:
-            data["life"]={"open":0,"commission":0,"waiting":0,"awarded":0,"cancelled":0,"unknown":0}
-            lr=_psql("crm", "SELECT count(1) FILTER(WHERE crm_stage='torgi' AND award_status='submission_open'),count(1) FILTER(WHERE crm_stage='commission'),count(1) FILTER(WHERE award_status='submission_closed_waiting_award'),count(1) FILTER(WHERE crm_stage='razygranye' OR award_status='awarded'),count(1) FILTER(WHERE award_status ILIKE '%cancel%'),count(1) FILTER(WHERE award_status='deadline_unknown' OR award_status IS NULL) FROM crm_procurements",10)
-            if lr: data["life"]={k:int(v) for k,v in zip(data["life"],lr[0])}
-        except Exception:
-            data["life"]={"available":False}
+        # Lifecycle events are not available with reliable history and object/project scope.
+        data["commission_buffer"]={"available":False,"reason":"UNKNOWN: scoped object/project lifecycle event history is unavailable","daily":{"entered":None,"awarded":None,"cancelled":None,"transferred":None,"repeat_qualification":None},"opening_balance":None,"waiting_now":None,"by_law":{"44-ФЗ":None,"223-ФЗ":None}}
         _CACHE.update({"at":time.monotonic(),"data":data}); return data
     except Exception as e:
         return {"available":False,"error":type(e).__name__}

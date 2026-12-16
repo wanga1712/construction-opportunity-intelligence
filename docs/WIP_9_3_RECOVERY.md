@@ -69,3 +69,14 @@ CRM lifecycle snapshot (31,544 CRM ID): комиссия — 890; комисси
 - Сохранить принятую компоновку киоска. Имеющаяся история стадий начинается 16 Dec 10:23 MSK; исторический остаток на начало суток и до этого времени — UNKNOWN, не ноль.
 
 `RECOVERY_SCOPE=PARTIAL_VERIFIED`; `MISSING_OPEN_RECORDS=0 demonstrated`; `PERIOD_PUBLICATION_COHORT=UNKNOWN`; `MASS_DOCUMENT_REPLAY=NOT_STARTED`; `POST_AWARD_AI=NOT_STARTED`; `NORMALIZATION=NOT_STARTED`.
+
+
+## Дополнение WIP-9.3 — киоск, 16.12.2026
+
+Реализована и развернута коррекция семантики восьми этапов: документы без queue row помечаются NOT_RECEIVED, поэтому не считаются одновременно ожидающими парсинга, поиска, нормализации и CRM. WAITING резервируется для этапа с поступившей работой; PROCESSING без lease/heartbeat <5 минут отображается как stale/error. Глобальные CRM lifecycle totals удалены из commission buffer.
+
+После развёртывания read-only API сверка: сегодняшняя когорта — 2 уникальные CRM закупки (44-ФЗ 1, 223-ФЗ 1); у обеих нет документа в очереди, последующие этапы NOT_RECEIVED. Document queue snapshot: 17 PROCESSING / 0 valid lease / 0 fresh heartbeat; 9 активных units не трактуются как выполняемая работа. Commission buffer по узкому объектно-проектному scope и ежедневные события остаются UNKNOWN: надёжный scoped lifecycle event source не найден, общие CRM counts не подставляются.
+
+Стилевой слой сокращён до единого набора правил; заголовки и строки используют общий --stage-cols, одинаковые границы/отступы и вертикальные разделители. У диска с неизвестными capacity/used заполнение не выводится как 0%; скорости форматируются в КБ/с. Runtime backup: /var/backups/s13-kiosk/20261216T153400; обновлены HTML и метрики, перезапущены только s13-dashboard3.service и s13-kiosk.service; PRIMARY и document workers не перезапускались.
+
+**Приёмка не пройдена.** Получен screenshot физического дисплея 1920×1080 (/tmp/s13-kiosk-physical-1920x1080.png, копия в операторском workspace), но live screenshot показывает статическую разметку с UNKNOWN и пустыми строками: встроенный JavaScript не заполняет страницу. Поэтому выравнивание заполненных строк и отсутствие обрезки не подтверждены. Production kiosk остаётся с неработающей клиентской отрисовкой; WIP-9.3 и эта коррекция частичные. До устранения JS исполнения нельзя считать графическую правку принятой.

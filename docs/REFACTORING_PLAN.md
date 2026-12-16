@@ -33,6 +33,9 @@ S7 не предоставляет надёжную дату публикаци�
 
 Повторная read-only загрузка feeder обнаружила 163 текущих кандидата, 8 jobs (7 COMPLETED, 1 NO_LINKS), тогда как daemon сообщает `NO_UNMATERIALIZED_CURRENT_RESEARCH_CANDIDATES`; кодовый расчёт оставляет 156. Не выполнялись ручной feeder cycle, requeue, повторные Gonka вызовы, document downloads/parsing, нормализация или post-award AI. До точечного устранения расхождения массовое восстановление документной очереди небезопасно. WIP остаётся частичным.
 
+**Дополнение 16.12.2026 — киоск:** исправлена семантика stage states, legacy общие CRM-счётчики удалены из буфера комиссии, CSS сведён к общим колонкам, document telemetry перемещена к этапам 4–5, объём sdb при неизвестных данных не отображается нулевым. Read-only метрики: сегодня 2 закупки (1/1 по законам), документы не поступили, а значит последующие этапы NOT_RECEIVED; очередь: 17 PROCESSING без valid lease/fresh heartbeat, 9 units active. Scoped commission history и opening balance остаются UNKNOWN. После deploy screenshot 1920×1080 выявил, что JS клиента не исполняется и показатели/строки пусты; графическая приёмка провалена, WIP-9.3 остаётся [~]. Backup: /var/backups/s13-kiosk/20261216T153400. PRIMARY не затрагивался.
+
+
 ## CURRENT WIP-9.2.1 — production-метрики и физический киоск (2026-12-16)
 
 **[~] Реальные метрики подключены, экран внедрён на S13; приёмка ограничена отсутствующей историей входа и противоречивой телеметрией очереди.** Принятая компоновка `349e34ada644ced2f6cf4ee9c7bb1f1e5c84c027` сохранена. Физический экран 1920×1080: `docs/evidence/wip92-1-physical-screen-20261216.png`. Production-файл `/usr/local/bin/s13_kiosk_main.html`; `s13-dashboard3.service` и `s13-kiosk.service` активны. До каждого внедрения сохранена копия экрана в `/var/lib/crm-system-health/cutover-backups/wip921-20261216-final*/`. PRIMARY timer и документные службы не изменялись; очереди и коммерческие правила не менялись.
