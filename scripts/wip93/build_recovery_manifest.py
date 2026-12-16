@@ -32,16 +32,26 @@ LEFT JOIN opportunities o ON o.procurement_id=p.id
 ORDER BY p.id
 """
 DOC_SQL=r"""
-WITH q AS (SELECT DISTINCT ON(procurement_id) procurement_id,status,attempt_count,completed_at,started_at,created_at,worker_id,lease_expires_at,heartbeat_at
+WITH q AS (SELECT DISTINCT ON(procurement_id) procurement_id,status,attempt_count,completed_at,started_at,created_at,worker_id,lease_expires_at,heartbeat_at,pipeline_generation,document_plan_version,selected_source_document_ids,selected_physical_keys,source_lifecycle
  FROM document_processing_queue ORDER BY procurement_id,coalesce(completed_at,started_at,created_at) DESC,id DESC),
-e AS (SELECT procurement_id,count(*) AS estimate_rows FROM structured_estimate_rows GROUP BY procurement_id),
-n AS (SELECT DISTINCT ON(procurement_id) procurement_id,status,coverage_complete,updated_at FROM estimate_row_normalization_procurements ORDER BY procurement_id,updated_at DESC,run_id DESC)
+e AS (SELECT procurement_id,count(*) AS estimate_rows,count(DISTINCT source_document_id) AS estimate_source_docs,count(DISTINCT extractor_version) AS extractor_versions FROM structured_estimate_rows GROUP BY procurement_id),
+n AS (SELECT DISTINCT ON(procurement_id) procurement_id,status,coverage_complete,updated_at,run_id FROM estimate_row_normalization_procurements ORDER BY procurement_id,updated_at DESC,run_id DESC),
+f AS (SELECT procurement_id,count(*) AS file_count,count(*) FILTER(WHERE download_status='COMPLETED') AS downloaded_files,count(*) FILTER(WHERE download_status='FAILED') AS failed_files,count(*) FILTER(WHERE url_hash IS NOT NULL) AS url_hash_count,count(*) FILTER(WHERE physical_download_key IS NOT NULL) AS physical_key_count,count(*) FILTER(WHERE canonical_source_document_id IS NOT NULL) AS canonical_document_id_count,max(downloaded_at) AS latest_download_at FROM document_files GROUP BY procurement_id),
+r AS (SELECT procurement_id,count(*) AS processing_result_count,count(*) FILTER(WHERE status='COMPLETED') AS completed_results,count(*) FILTER(WHERE status='FAILED') AS failed_results,count(DISTINCT pipeline_generation) AS result_generations,max(completed_at) AS latest_parse_at FROM document_processing_results GROUP BY procurement_id)
 SELECT jsonb_build_object('crm_id',p.id,'document_status',q.status,'attempts',q.attempt_count,
  'document_event_at',coalesce(q.completed_at,q.started_at,q.created_at),'worker_id',q.worker_id,
- 'lease_expires_at',q.lease_expires_at,'heartbeat_at',q.heartbeat_at,'estimate_rows',coalesce(e.estimate_rows,0),
- 'normalization_status',n.status,'normalization_coverage',n.coverage_complete,'normalization_updated_at',n.updated_at)::text
-FROM (SELECT DISTINCT procurement_id AS id FROM document_processing_queue UNION SELECT DISTINCT procurement_id FROM structured_estimate_rows UNION SELECT DISTINCT procurement_id FROM estimate_row_normalization_procurements) p
-LEFT JOIN q ON q.procurement_id=p.id LEFT JOIN e ON e.procurement_id=p.id LEFT JOIN n ON n.procurement_id=p.id ORDER BY p.id
+ 'lease_expires_at',q.lease_expires_at,'heartbeat_at',q.heartbeat_at,'queue_generation',q.pipeline_generation,
+ 'document_plan_version',q.document_plan_version,'selected_source_document_ids',q.selected_source_document_ids,
+ 'selected_physical_keys',q.selected_physical_keys,'source_lifecycle',q.source_lifecycle,
+ 'estimate_rows',coalesce(e.estimate_rows,0),'estimate_source_docs',coalesce(e.estimate_source_docs,0),'extractor_versions',coalesce(e.extractor_versions,0),
+ 'normalization_status',n.status,'normalization_coverage',n.coverage_complete,'normalization_updated_at',n.updated_at,'normalization_run_id',n.run_id,
+ 'file_count',coalesce(f.file_count,0),'downloaded_files',coalesce(f.downloaded_files,0),'failed_files',coalesce(f.failed_files,0),
+ 'files_with_url_hash',coalesce(f.url_hash_count,0),'files_with_physical_key',coalesce(f.physical_key_count,0),
+ 'files_with_canonical_source_id',coalesce(f.canonical_document_id_count,0),'latest_download_at',f.latest_download_at,
+ 'processing_result_count',coalesce(r.processing_result_count,0),'completed_results',coalesce(r.completed_results,0),'failed_results',coalesce(r.failed_results,0),
+ 'result_generations',coalesce(r.result_generations,0),'latest_parse_at',r.latest_parse_at)::text
+FROM (SELECT DISTINCT procurement_id AS id FROM document_processing_queue UNION SELECT DISTINCT procurement_id FROM structured_estimate_rows UNION SELECT DISTINCT procurement_id FROM estimate_row_normalization_procurements UNION SELECT DISTINCT procurement_id FROM document_files UNION SELECT DISTINCT procurement_id FROM document_processing_results) p
+LEFT JOIN q ON q.procurement_id=p.id LEFT JOIN e ON e.procurement_id=p.id LEFT JOIN n ON n.procurement_id=p.id LEFT JOIN f ON f.procurement_id=p.id LEFT JOIN r ON r.procurement_id=p.id ORDER BY p.id
 """
 def query(db, sql):
  p=subprocess.run(['runuser','-u','postgres','--','psql','-X','-q','-A','-t','-d',db,'-v','ON_ERROR_STOP=1','-c',sql],check=True,capture_output=True,text=True,timeout=300)
@@ -84,6 +94,6 @@ with OUT.open('w',encoding='utf-8') as f:
   f.write(json.dumps(r,ensure_ascii=False,default=str,separators=(',',':'))+'\n')
 os.chmod(OUT,0o600)
 meta={'captured_at':datetime.now(ZoneInfo('Europe/Moscow')).isoformat(timespec='seconds'),'crm_unique_records':len(crm),'document_ids_with_records':len(docs),'next_action_counts':counts,
- 'limitations':['publication timestamp/lifecycle history absent from S7 snapshot','S7 registry crosswalk not verified per row','snapshot is current S13 state, not reconstructed historical midnight state','PRIMARY assessment history may include multiple attempts; rows are keyed by CRM procurement id']}
+ 'limitations':['publication timestamp/lifecycle history absent from S7 snapshot','document_files has URL hash and physical/source IDs but no authoritative content SHA-256 column; do not treat URL hash as content hash','S7 registry crosswalk not verified per row','snapshot is current S13 state, not reconstructed historical midnight state','PRIMARY assessment history may include multiple attempts; rows are keyed by CRM procurement id']}
 META.write_text(json.dumps(meta,ensure_ascii=False,indent=2)+'\n',encoding='utf-8');os.chmod(META,0o600)
 print(json.dumps({'manifest':str(OUT),'crm_unique_records':len(crm),'document_ids_with_records':len(docs),'next_action_counts':counts},ensure_ascii=False))
