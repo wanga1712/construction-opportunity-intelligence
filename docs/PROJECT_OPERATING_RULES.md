@@ -27,7 +27,7 @@ account, host, credential или key path. Запрещено пробовать
 
 | Host | Authority and purpose | Approved human/SSH access |
 |---|---|---|
-| S13 | Logical name `S13`; CRM, Candidate routing, Qwen/Ollama, document intelligence runtime, canonical CRM DB | primary operator `<S13_SSH_USER>`; connect via the **existing Host block** in local Windows SSH config that is already bound to this CRM host (User + IdentityFile from that block). There is **no** `Host S13` stanza. Do not invent aliases, users, or extra network setup. |
+| S13 | Verified host `sergey-System-Product-Name`; CRM, Candidate routing, Qwen/Ollama, document intelligence runtime, canonical CRM DB | Use the already-configured SSH alias `s13`; its Ed25519 host fingerprint was verified with strict host-key checking. Canonical checkout: `/opt/construction-opportunity-intelligence`. |
 | S7 | Logical name `S7`; source/history authority, source procurement data and source lifecycle/status | approved OS user `<S7_SSH_USER>`; connect via the existing Host block in the same local SSH config for this source host. |
 
 Не вводить дополнительные canonical hosts без отдельного project decision.
@@ -80,14 +80,11 @@ ssh -i <HOME>\.ssh\<SSH_IDENTITY> <S13_SSH_USER>@<S13_SSH_HOST>
 
 Proven local SSH config (inspected, not modified):
 
-- There is **no** `Host S13` stanza. `ssh S13` is not a configured alias
-  and will fail hostname resolution.
-- Approved S13 CRM access is the **already-existing Host block** in
-  `%USERPROFILE%\.ssh\config` whose User is `<S13_SSH_USER>` and whose
-  IdentityFile is the Windows SSH identity documented above.
-- Use that Host alias as written. Do not invent another username, host,
-  identity file, ProxyJump, or network overlay.
-- Do not print HostName, addresses, usernames, or key contents in reports.
+- Approved S13 development access is the already-configured alias `s13`.
+- The SSH host key is verified using strict known-host checking; the confirmed
+  Ed25519 fingerprint is `SHA256:t3hfo1mUGjgHoZTwQkizYwU8nXGM0yFWUcIIFGnzHyg`.
+- Do not create another alias, change SSH keys, disable host-key checking, or
+  publish private identity material. Keep using the canonical checkout above.
 
 OPERATING_RULES_MATCH_REAL_SSH_CONFIG=YES
 
