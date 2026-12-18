@@ -134,13 +134,20 @@ def _commercial_result():
     return {"available":True,"source":"CURRENT confirmed ACTIVE opportunities intersect latest successful complete normalization","ready_procurements":len(by_proc),"new_today":None,"by_law":law_counts,"new_by_law":None,"opportunities":len(opportunities),"new_opportunities":None,"unique_categories":len(categories),"new_unique_categories":None,"daily_history":"UNKNOWN: no authoritative first-commercial-publication event before kiosk observation began","medal_procurements":{k:len(v) for k,v in medals.items()},"new_medal_procurements":new_medals,"track_procurements":{k:len(v) for k,v in tracks.items()},"trading":{"total":len(trading),"new_today":None,"new_by_track":{"DIRECT_SUPPLY":None,"OBJECT_PROJECT":None},"direct_supply":len(trading & tracks["DIRECT_SUPPLY"]),"object_project":len(trading & tracks["OBJECT_PROJECT"]),"medals":trading_medals,"new_medals":{k:None for k in medals}},"execution":{"total":len(execution_proc),"new_today":None,"by_law":execution_law,"new_by_law":execution_new,"44_confirmed":len(execution44),"223_estimated_period":0,"medals":{k:len(execution_proc & v) for k,v in medals.items()},"new_medals":{k:None for k in medals}},"new_medal_procurements":new_medals,"temporarily_unavailable":{"total":len(unavailable),"by_law":{k:sum(1 for pid in unavailable if by_proc[pid]["law"]==k) for k in law_counts},"waiting_source_outcome":len(waiting_outcome),"awarded_execution_period_unverified":len(awarded_unverified)},"expected_value":sum(all_values) if all_values and not value_unknown else None}
 
 def _commission_snapshot():
-    q="""SELECT p.id,CASE WHEN p.source_table LIKE '%44%' THEN 'LAW44' WHEN p.source_table LIKE '%223%' THEN 'LAW223' ELSE 'UNKNOWN' END FROM crm_procurements p JOIN crm_procurement_scope_authority a ON a.procurement_id=p.id AND a.source_lifecycle='WAITING_SOURCE_OUTCOME' AND a.procurement_scope_type IN ('DESIGN_PROJECT','WORKS_WITH_EMBEDDED_PRODUCTS') WHERE EXISTS (SELECT 1 FROM crm_procurement_category_opportunities o WHERE o.procurement_id=p.id AND o.status='CURRENT' AND o.commercial_state IN ('ACTIVE','FOLLOW_UP_AWARDED') AND o.opportunity_track<>'DIRECT_SUPPLY') AND p.crm_stage NOT IN ('razygranye','execution') AND p.award_status NOT IN ('awarded','cancelled')"""
+    q="""SELECT p.id,CASE WHEN p.source_table LIKE '%44%' THEN 'LAW44' WHEN p.source_table LIKE '%223%' THEN 'LAW223' ELSE 'UNKNOWN' END FROM crm_procurements p JOIN crm_procurement_scope_authority a ON a.procurement_id=p.id AND a.source_lifecycle='WAITING_SOURCE_OUTCOME' AND a.procurement_scope_type IN ('DESIGN_PROJECT','WORKS_WITH_EMBEDDED_PRODUCTS') AND p.crm_stage NOT IN ('razygranye','execution') AND p.award_status NOT IN ('awarded','cancelled')"""
     rows=_psql("crm",q,20); ids={int(x[0]):x[1] for x in rows}; now=datetime.now(TZ); day=now.date().isoformat()
     os.makedirs(os.path.dirname(EVENT_DB),exist_ok=True)
     with sqlite3.connect(EVENT_DB,timeout=3) as db:
         db.execute("CREATE TABLE IF NOT EXISTS commission_observation(procurement_id INTEGER PRIMARY KEY,law TEXT,state TEXT,first_seen TEXT,last_seen TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS commission_event(id INTEGER PRIMARY KEY,procurement_id INTEGER,law TEXT,kind TEXT,observed_at TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS commission_day(day TEXT PRIMARY KEY,observed_at TEXT,opening_count INTEGER,opening_44 INTEGER,opening_223 INTEGER)")
+        db.execute("CREATE TABLE IF NOT EXISTS commission_scope_meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),scope_version TEXT,rebased_day TEXT)")
+        scope_version="object_scope_authority_v2"
+        scope_row=db.execute("SELECT scope_version,rebased_day FROM commission_scope_meta WHERE singleton=1").fetchone()
+        scope_changed=scope_row is None or scope_row[0]!=scope_version
+        if scope_changed:
+            db.execute("INSERT INTO commission_scope_meta VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET scope_version=excluded.scope_version,rebased_day=excluded.rebased_day",(scope_version,day))
+        rebased_today=scope_changed or bool(scope_row and scope_row[1]==day)
         opening=db.execute("SELECT opening_count,opening_44,opening_223,observed_at FROM commission_day WHERE day=?",(day,)).fetchone()
         first_snapshot=opening is None
         if first_snapshot:
@@ -149,20 +156,21 @@ def _commission_snapshot():
         for pid,law in ids.items():
             old=db.execute("SELECT state FROM commission_observation WHERE procurement_id=?",(pid,)).fetchone()
             if old is None:
-                kind="BASELINE" if first_snapshot else "ENTERED_BUFFER"
+                kind="BASELINE" if first_snapshot or scope_changed else "ENTERED_BUFFER"
                 db.execute("INSERT INTO commission_observation VALUES(?,?,?,?,?)",(pid,law,"WAITING",now.isoformat(),now.isoformat())); db.execute("INSERT INTO commission_event(procurement_id,law,kind,observed_at) VALUES(?,?,?,?)",(pid,law,kind,now.isoformat()))
             else:
-                if old[0]!="WAITING": db.execute("INSERT INTO commission_event(procurement_id,law,kind,observed_at) VALUES(?,?,?,?)",(pid,law,"REENTERED_BUFFER",now.isoformat()))
+                if old[0]!="WAITING" and not scope_changed: db.execute("INSERT INTO commission_event(procurement_id,law,kind,observed_at) VALUES(?,?,?,?)",(pid,law,"REENTERED_BUFFER",now.isoformat()))
                 db.execute("UPDATE commission_observation SET law=?,state='WAITING',last_seen=? WHERE procurement_id=?",(law,now.isoformat(),pid))
         previous={int(x[0]):x[1] for x in db.execute("SELECT procurement_id,law FROM commission_observation WHERE state='WAITING'").fetchall()}
         for pid,law in previous.items():
             if pid not in ids:
-                db.execute("UPDATE commission_observation SET state='LEFT',last_seen=? WHERE procurement_id=?",(now.isoformat(),pid)); db.execute("INSERT INTO commission_event(procurement_id,law,kind,observed_at) VALUES(?,?,?,?)",(pid,law,"LEFT_BUFFER",now.isoformat()))
+                db.execute("UPDATE commission_observation SET state='LEFT',last_seen=? WHERE procurement_id=?",(now.isoformat(),pid))
+                if not scope_changed: db.execute("INSERT INTO commission_event(procurement_id,law,kind,observed_at) VALUES(?,?,?,?)",(pid,law,"LEFT_BUFFER",now.isoformat()))
         db.commit()
         today_events=db.execute("SELECT kind,law,count(DISTINCT procurement_id) FROM commission_event WHERE observed_at>=? GROUP BY kind,law",(day+"T00:00:00",)).fetchall()
     try: opening_time=datetime.fromisoformat(opening[3]); opening_valid=opening_time.date()==now.date() and opening_time.time().hour==0 and opening_time.time().minute<5
     except Exception: opening_valid=False
-    return {"available":True,"source":"WAITING_SOURCE_OUTCOME + object/project scope + accepted commercial opportunity; direct supply and awarded excluded","waiting_now":len(ids),"by_law":{"LAW44":sum(1 for v in ids.values() if v=="LAW44"),"LAW223":sum(1 for v in ids.values() if v=="LAW223")},"opening_balance":opening[0] if opening_valid else None,"opening_by_law":{"LAW44":opening[1] if opening_valid else None,"LAW223":opening[2] if opening_valid else None},"opening_observed_at":opening[3],"opening_valid":opening_valid,"daily":{"entered":None,"transferred":None,"excluded":None,"awarded":None,"cancelled":None,"history":"UNKNOWN before monitor activation"},"daily_observed_events":[{"kind":x[0],"law":x[1],"count":int(x[2])} for x in today_events]}
+    return {"available":True,"source":"WAITING_SOURCE_OUTCOME + authoritative object/project scope; excludes direct supply, awarded and cancelled","waiting_now":len(ids),"by_law":{"LAW44":sum(1 for v in ids.values() if v=="LAW44"),"LAW223":sum(1 for v in ids.values() if v=="LAW223")},"opening_balance":opening[0] if opening_valid else None,"opening_by_law":{"LAW44":opening[1] if opening_valid else None,"LAW223":opening[2] if opening_valid else None},"opening_observed_at":opening[3],"opening_valid":opening_valid,"daily":{"entered":None if first_snapshot or rebased_today else sum(int(x[2]) for x in today_events if x[0]=="ENTERED_BUFFER"),"exited":None if first_snapshot or rebased_today else sum(int(x[2]) for x in today_events if x[0]=="LEFT_BUFFER"),"transferred":None,"excluded":None,"awarded":None,"cancelled":None,"history":"UNKNOWN after scope baseline refresh" if rebased_today else "UNKNOWN before monitor activation"},"daily_observed_events":[{"kind":x[0],"law":x[1],"count":int(x[2])} for x in today_events]}
 
 def collect_metrics():
     if _CACHE["data"] is not None and time.monotonic()-_CACHE["at"]<300: return _CACHE["data"]
