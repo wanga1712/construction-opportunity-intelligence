@@ -55,83 +55,93 @@ def _psql(db, sql, timeout=18):
     return [line.split("|") for line in p.stdout.splitlines() if "|" in line]
 
 def _event_journal(records):
+    """Persist observed stage snapshots and transitions without inventing backdated events."""
     now = datetime.now(TZ).isoformat(timespec="seconds")
+    day = datetime.now(TZ).date().isoformat()
+    ids = sorted(int(r["id"]) for r in records)
+    import hashlib
+    snapshot_id = day.replace("-", "") + "-" + hashlib.sha256(",".join(map(str, ids)).encode()).hexdigest()[:16]
     os.makedirs(os.path.dirname(EVENT_DB),exist_ok=True)
+    terminal = {"SUCCESS","COMPLETED","DONE","PRESENT","ELIGIBLE","ACTIVE","NO_DOCUMENT_RESEARCH"}
+    received = {"WAITING","RUNNING","PROCESSING","IN_PROGRESS",*terminal,"FAILED","ERROR","INVALID","STALE","OUT_OF_PROFILE","REJECTED","EXCLUDED","DISABLED"}
     with sqlite3.connect(EVENT_DB,timeout=3) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("CREATE TABLE IF NOT EXISTS stage_state(procurement_id INTEGER,stage TEXT,state TEXT,law TEXT,first_seen TEXT,last_seen TEXT,PRIMARY KEY(procurement_id,stage))")
         db.execute("CREATE TABLE IF NOT EXISTS stage_event(id INTEGER PRIMARY KEY,procurement_id INTEGER,stage TEXT,old_state TEXT,new_state TEXT,observed_at TEXT,law TEXT,kind TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS cohort_snapshot(snapshot_id TEXT PRIMARY KEY,day TEXT NOT NULL,observed_at TEXT NOT NULL,cohort_size INTEGER NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS cohort_member(snapshot_id TEXT NOT NULL,procurement_id INTEGER NOT NULL,law TEXT NOT NULL,PRIMARY KEY(snapshot_id,procurement_id))")
+        db.execute("INSERT OR IGNORE INTO cohort_snapshot VALUES(?,?,?,?)",(snapshot_id,day,now,len(ids)))
+        db.executemany("INSERT OR IGNORE INTO cohort_member VALUES(?,?,?)",[(snapshot_id,int(r["id"]),r["law"]) for r in records])
         for r in records:
             for stage,state in r["stages"].items():
+                state=str(state).upper()
                 old=db.execute("SELECT state FROM stage_state WHERE procurement_id=? AND stage=?",(r["id"],stage)).fetchone()
                 if old is None:
                     db.execute("INSERT INTO stage_state VALUES(?,?,?,?,?,?)",(r["id"],stage,state,r["law"],now,now))
-                    db.execute("INSERT INTO stage_event(procurement_id,stage,old_state,new_state,observed_at,law,kind) VALUES(?,?,?,?,?,?,?)",(r["id"],stage,"",state,now,r["law"],"BASELINE"))
+                    # First observation is a baseline, not a historical transition.
                 elif old[0] != state:
+                    old_state=str(old[0]).upper()
+                    kind="OBSERVED_TRANSITION"
+                    if old_state in ("NOT_RECEIVED","UNKNOWN") and state in received:
+                        kind="ARRIVAL_OBSERVED"
+                    elif old_state not in terminal and state in terminal:
+                        kind="COMPLETION_OBSERVED"
                     db.execute("UPDATE stage_state SET state=?,law=?,last_seen=? WHERE procurement_id=? AND stage=?",(state,r["law"],now,r["id"],stage))
-                    db.execute("INSERT INTO stage_event(procurement_id,stage,old_state,new_state,observed_at,law,kind) VALUES(?,?,?,?,?,?,?)",(r["id"],stage,old[0],state,now,r["law"],"OBSERVED_TRANSITION"))
+                    db.execute("INSERT INTO stage_event(procurement_id,stage,old_state,new_state,observed_at,law,kind) VALUES(?,?,?,?,?,?,?)",(r["id"],stage,old_state,state,now,r["law"],kind))
                 else:
                     db.execute("UPDATE stage_state SET last_seen=?,law=? WHERE procurement_id=? AND stage=?",(now,r["law"],r["id"],stage))
         db.commit()
-        counts=db.execute("SELECT stage,count(*) FROM stage_event WHERE kind='OBSERVED_TRANSITION' AND observed_at>=? GROUP BY stage",(now[:10]+"T00:00:00",)).fetchall()
-        first=db.execute("SELECT min(observed_at) FROM stage_event").fetchone()[0]
-    return {k:int(v) for k,v in counts},first
+        counts=db.execute("SELECT stage,kind,count(DISTINCT procurement_id) FROM stage_event WHERE observed_at>=? AND kind IN ('ARRIVAL_OBSERVED','COMPLETION_OBSERVED') GROUP BY stage,kind",(day+"T00:00:00",)).fetchall()
+        first=db.execute("SELECT min(first_seen) FROM stage_state").fetchone()[0]
+    result={}
+    for stage,kind,count in counts:
+        item=result.setdefault(stage,{"arrived_today":0,"completed_today":0})
+        item["arrived_today" if kind=="ARRIVAL_OBSERVED" else "completed_today"]=int(count)
+    return result,first
 
 
 def _commercial_result():
-    """Current confirmed category opportunities with complete latest normalization."""
-    ids=[int(x[0]) for x in _psql("crm", "SELECT DISTINCT p.id,'X' FROM crm_procurements p JOIN crm_procurement_category_opportunities o ON o.procurement_id=p.id AND o.status='CURRENT' AND o.commercial_state='ACTIVE' AND o.confirmed_at IS NOT NULL AND o.commercial_category_code IS NOT NULL ORDER BY p.id",20)]
-    normalized={}
-    for start in range(0,len(ids),3000):
-        chunk=ids[start:start+3000]
-        nq="SELECT DISTINCT ON(procurement_id) procurement_id,status,coverage_complete,updated_at::text FROM estimate_row_normalization_procurements WHERE procurement_id=ANY(ARRAY["+",".join(map(str,chunk))+" ]::bigint[]) ORDER BY procurement_id,updated_at DESC,run_id DESC"
-        for x in _psql("document_intelligence",nq,25):
-            normalized[int(x[0])]=(x[1].upper() in ("COMPLETED","SUCCESS") and x[2].lower() in ("true","t","1"),x[3])
-    q="""SELECT p.id,CASE WHEN p.source_table LIKE '%44%' THEN 'LAW44' WHEN p.source_table LIKE '%223%' THEN 'LAW223' ELSE 'UNKNOWN' END,coalesce(o.opportunity_track,'UNKNOWN'),coalesce(o.commercial_category_code,''),coalesce(o.commercial_subcategory_code,''),coalesce(o.current_effective_medal,'UNKNOWN'),coalesce(o.confirmed_at::text,''),coalesce(o.expected_category_value::text,''),coalesce(p.crm_stage,''),coalesce(p.award_status,''),coalesce(p.contract_signed_at::text,''),coalesce(p.delivery_start_date::text,''),coalesce(p.delivery_end_date::text,'') FROM crm_procurements p JOIN crm_procurement_category_opportunities o ON o.procurement_id=p.id AND o.status='CURRENT' AND o.commercial_state='ACTIVE' AND o.confirmed_at IS NOT NULL AND o.commercial_category_code IS NOT NULL ORDER BY p.id"""
-    today=datetime.now(TZ).date()
-    by_proc={}; opportunities=set(); categories=set(); medals={k:set() for k in ("GOLD","SILVER","BRONZE","WOOD")}
-    tracks={k:set() for k in ("DIRECT_SUPPLY","OBJECT_PROJECT","DESIGN","OTHER")}
-    opportunity_medals={k:set() for k in medals}; opportunity_today=set(); category_today=set(); today_ids=set(); trading=set(); execution44=set(); estimated223=set()
-    law_counts={k:0 for k in ("LAW44","LAW223","UNKNOWN")}; new_laws=dict.fromkeys(law_counts,0)
-    rows=_psql("crm",q,30)
-    for r in rows:
-        pid=int(r[0]); n=normalized.get(pid,(False,None))
-        if not n[0]: continue
-        law=r[1] if r[1] in law_counts else "UNKNOWN"; track=r[2]; cat=r[3]; sub=r[4]; medal=r[5].upper()
-        # No authoritative first-publication event exists in these rows.
-        is_today=False
-        x=by_proc.setdefault(pid,{"law":law,"tracks":set(),"medals":set(),"rows":[]})
-        x["tracks"].add(track); x["medals"].add(medal); x["rows"].append(r)
-        oid=(pid,cat,sub,track); opportunities.add(oid); categories.add(cat)
-        if is_today: today_ids.add(pid); opportunity_today.add(oid); category_today.add(cat)
-        if medal in medals: medals[medal].add(pid); opportunity_medals[medal].add(oid)
-        if track=="DIRECT_SUPPLY": tracks["DIRECT_SUPPLY"].add(pid)
-        elif track in ("EMBEDDED_MATERIAL","OBJECT_PROJECT","WORKS_WITH_EMBEDDED_PRODUCTS"): tracks["OBJECT_PROJECT"].add(pid)
-        elif track.startswith("DESIGN"): tracks["DESIGN"].add(pid)
-        else: tracks["OTHER"].add(pid)
-    for pid,x in by_proc.items():
-        law_counts[x["law"]]+=1
-        if pid in today_ids: new_laws[x["law"]]+=1
-        for r in x["rows"]:
-            # A closed submission window awaiting source outcome is not active bidding.
-            if r[9].lower() in ("submission_open", "open") and r[8]=="torgi":
-                trading.add(pid)
-            # Count execution only with a signed 44-FZ contract and a demonstrably current execution window.
-            if x["law"]=="LAW44" and r[10] and (r[11] or r[12]): execution44.add(pid)
-    new_medals={k:None for k in medals}
-    trading_medals={k:len(trading & v) for k,v in medals.items()}
-    execution_proc=execution44
-    execution_law={"LAW44":len(execution44),"LAW223":0}
-    execution_new={"LAW44":None,"LAW223":None}
-    waiting_outcome={int(r[0]) for r in rows if int(r[0]) in by_proc and r[9].lower() in ("submission_closed_waiting_award","waiting_source_outcome")}
-    awarded_unverified={int(r[0]) for r in rows if int(r[0]) in by_proc and r[9].lower()=="awarded" and int(r[0]) not in execution_proc}
-    unavailable=by_proc.keys()-trading-execution_proc
-    all_values=[]; value_unknown=False
-    for r in rows:
-        if int(r[0]) in by_proc:
-            try: all_values.append(float(r[7]))
-            except Exception: value_unknown=True
-    return {"available":True,"source":"CURRENT confirmed ACTIVE opportunities intersect latest successful complete normalization","ready_procurements":len(by_proc),"new_today":None,"by_law":law_counts,"new_by_law":None,"opportunities":len(opportunities),"new_opportunities":None,"unique_categories":len(categories),"new_unique_categories":None,"daily_history":"UNKNOWN: no authoritative first-commercial-publication event before kiosk observation began","medal_procurements":{k:len(v) for k,v in medals.items()},"new_medal_procurements":new_medals,"track_procurements":{k:len(v) for k,v in tracks.items()},"trading":{"total":len(trading),"new_today":None,"new_by_track":{"DIRECT_SUPPLY":None,"OBJECT_PROJECT":None},"direct_supply":len(trading & tracks["DIRECT_SUPPLY"]),"object_project":len(trading & tracks["OBJECT_PROJECT"]),"medals":trading_medals,"new_medals":{k:None for k in medals}},"execution":{"total":len(execution_proc),"new_today":None,"by_law":execution_law,"new_by_law":execution_new,"44_confirmed":len(execution44),"223_estimated_period":0,"medals":{k:len(execution_proc & v) for k,v in medals.items()},"new_medals":{k:None for k in medals}},"new_medal_procurements":new_medals,"temporarily_unavailable":{"total":len(unavailable),"by_law":{k:sum(1 for pid in unavailable if by_proc[pid]["law"]==k) for k in law_counts},"waiting_source_outcome":len(waiting_outcome),"awarded_execution_period_unverified":len(awarded_unverified)},"expected_value":sum(all_values) if all_values and not value_unknown else None}
+    """Aggregate saved CURRENT read-model states; do not infer lifecycle or availability."""
+    detail="""SELECT coalesce(o.commercial_state,'UNKNOWN'),
+        CASE WHEN p.source_table LIKE '%44%' THEN 'LAW44'
+             WHEN p.source_table LIKE '%223%' THEN 'LAW223' ELSE 'UNKNOWN' END,
+        coalesce(o.opportunity_track,'UNKNOWN'),
+        coalesce(nullif(upper(o.current_effective_medal),''),'UNKNOWN'),
+        o.procurement_id, coalesce(o.commercial_category_code,'')
+      FROM crm_procurement_category_opportunities o
+      LEFT JOIN crm_procurements p ON p.id=o.procurement_id
+      WHERE o.status='CURRENT'"""
+    states={}
+    total={"opportunities":0,"unique_crm_ids":set(),"unique_categories":set(),
+           "by_law":{"LAW44":set(),"LAW223":set(),"UNKNOWN":set()},
+           "medals":{k:set() for k in ("GOLD","SILVER","BRONZE","WOOD","UNKNOWN")}}
+    for r in _psql("crm",detail,35):
+        state,law,track,medal=r[0],r[1],r[2],r[3]
+        pid=int(r[4]); category=r[5]
+        item=states.setdefault(state,{"opportunities":0,"unique_crm_ids":set(),
+            "by_law":{"LAW44":set(),"LAW223":set(),"UNKNOWN":set()},
+            "by_track":{},"medals":{k:set() for k in ("GOLD","SILVER","BRONZE","WOOD","UNKNOWN")}})
+        item["opportunities"]+=1; item["unique_crm_ids"].add(pid)
+        item["by_law"].setdefault(law,set()).add(pid)
+        item["by_track"].setdefault(track,set()).add(pid)
+        item["medals"].setdefault(medal,set()).add(pid)
+        total["opportunities"]+=1; total["unique_crm_ids"].add(pid)
+        total["by_law"].setdefault(law,set()).add(pid)
+        total["medals"].setdefault(medal,set()).add(pid)
+        if category: total["unique_categories"].add(category)
+    for item in states.values():
+        item["unique_crm_ids"]=len(item["unique_crm_ids"])
+        item["by_law"]={k:len(v) for k,v in item["by_law"].items()}
+        item["by_track"]={k:len(v) for k,v in item["by_track"].items()}
+        item["medals"]={k:len(v) for k,v in item["medals"].items()}
+    return {"available":True,"source":"crm_procurement_category_opportunities WHERE status=CURRENT; persisted commercial_state only",
+        "classification":"saved read-model state; not lifecycle or user-availability inference",
+        "current_opportunities":total["opportunities"],"current_unique_crm_ids":len(total["unique_crm_ids"]),
+        "current_unique_categories":len(total["unique_categories"]),
+        "by_law":{k:len(v) for k,v in total["by_law"].items()},
+        "medals":{k:len(v) for k,v in total["medals"].items()},
+        "states":states,"user_availability":"UNVERIFIED: canonical user selection is not exposed by this kiosk collector",
+        "daily_history":"UNKNOWN: authoritative first-publication event unavailable"}
 
 def _commission_snapshot():
     q="""SELECT p.id,CASE WHEN p.source_table LIKE '%44%' THEN 'LAW44' WHEN p.source_table LIKE '%223%' THEN 'LAW223' ELSE 'UNKNOWN' END FROM crm_procurements p JOIN crm_procurement_scope_authority a ON a.procurement_id=p.id AND a.source_lifecycle='WAITING_SOURCE_OUTCOME' AND a.procurement_scope_type IN ('DESIGN_PROJECT','WORKS_WITH_EMBEDDED_PRODUCTS') AND p.crm_stage NOT IN ('razygranye','execution') AND p.award_status NOT IN ('awarded','cancelled')"""
@@ -172,6 +182,34 @@ def _commission_snapshot():
     except Exception: opening_valid=False
     return {"available":True,"source":"WAITING_SOURCE_OUTCOME + authoritative object/project scope; excludes direct supply, awarded and cancelled","waiting_now":len(ids),"by_law":{"LAW44":sum(1 for v in ids.values() if v=="LAW44"),"LAW223":sum(1 for v in ids.values() if v=="LAW223")},"opening_balance":opening[0] if opening_valid else None,"opening_by_law":{"LAW44":opening[1] if opening_valid else None,"LAW223":opening[2] if opening_valid else None},"opening_observed_at":opening[3],"opening_valid":opening_valid,"daily":{"entered":None if first_snapshot or rebased_today else sum(int(x[2]) for x in today_events if x[0]=="ENTERED_BUFFER"),"exited":None if first_snapshot or rebased_today else sum(int(x[2]) for x in today_events if x[0]=="LEFT_BUFFER"),"transferred":None,"excluded":None,"awarded":None,"cancelled":None,"history":"UNKNOWN after scope baseline refresh" if rebased_today else "UNKNOWN before monitor activation"},"daily_observed_events":[{"kind":x[0],"law":x[1],"count":int(x[2])} for x in today_events]}
 
+def _storage_inventory():
+    """Exact counts by source unit; these are cumulative technical counts, not a sum of procurements."""
+    out={"available":True,"captured_at":datetime.now(TZ).isoformat(timespec="seconds"),"sources":{}}
+    specs=[
+      ("document_queue","document_intelligence","SELECT status,count(*),count(DISTINCT procurement_id) FROM document_processing_queue GROUP BY status"),
+      ("parse_results","document_intelligence","SELECT status,count(*),count(DISTINCT procurement_id) FROM document_processing_results GROUP BY status"),
+      ("estimate_rows","document_intelligence","SELECT 'ALL',count(*),count(DISTINCT procurement_id) FROM structured_estimate_rows"),
+      ("confirmed_category_facts","document_intelligence","SELECT 'ALL',count(*),count(DISTINCT procurement_id) FROM confirmed_category_facts"),
+      ("normalization","document_intelligence","SELECT status,count(*),count(DISTINCT procurement_id) FROM estimate_row_normalization_procurements GROUP BY status"),
+      ("opportunities","crm","SELECT status||'/'||coalesce(commercial_state,'UNKNOWN'),count(*),count(DISTINCT procurement_id) FROM crm_procurement_category_opportunities GROUP BY 1"),
+      ("primary_v2","crm","SELECT coalesce(status,'UNKNOWN'),count(*),count(DISTINCT procurement_id) FROM procurement_ai_assessments WHERE normalized_result->>'scope'='primary_qualification.v2' GROUP BY 1"),
+      ("canonical_cards","crm","SELECT coalesce(research_state,'UNKNOWN'),count(*),count(DISTINCT procurement_id) FROM crm_v3_canonical_procurement_cards GROUP BY 1")]
+    for key,db,sql in specs:
+        try:
+            out["sources"][key]=[{"state":r[0],"rows":int(r[1]),"unique_crm_ids":int(r[2])} for r in _psql(db,sql,35)]
+        except Exception as exc:
+            out["sources"][key]={"available":False,"error":type(exc).__name__}
+    try:
+        rows=_psql("crm","SELECT CASE WHEN source_table LIKE '%44%' THEN '44-ФЗ' WHEN source_table LIKE '%223%' THEN '223-ФЗ' ELSE 'UNKNOWN' END,source_table,count(*),count(DISTINCT id) FROM crm_procurements GROUP BY 1,2 ORDER BY 1,2",20)
+        laws={"44-ФЗ":0,"223-ФЗ":0,"UNKNOWN":0}; physical=[]
+        for law,source,n,unique in rows:
+            laws[law]=laws.get(law,0)+int(unique)
+            physical.append({"law":law,"source_table":source,"rows":int(n),"unique_crm_ids":int(unique)})
+        out["crm"]={"total":sum(laws.values()),"by_law":laws,"physical_sources":physical,"unit":"unique CRM ID"}
+    except Exception as exc:
+        out["crm"]={"available":False,"error":type(exc).__name__}
+    return out
+
 def collect_metrics():
     if _CACHE["data"] is not None and time.monotonic()-_CACHE["at"]<300: return _CACHE["data"]
     try:
@@ -183,6 +221,7 @@ def collect_metrics():
             for x in drows:
                 docs[int(x[0])] = {"queue":x[1].upper(),"attempts":int(x[2] or 0),"queue_updated":x[3],"started":x[4],"worker":x[5],"lease":x[6],"heartbeat":x[7],"rows":int(x[8] or 0),"normalization":x[9].upper(),"coverage":x[10].lower() in ("true","t","1"),"normalization_updated":x[11]}
         counts={}
+        stage_records=[]
         for r in rows:
             pid=int(r[0]); law={"LAW44":"44-ФЗ","LAW223":"223-ФЗ"}.get(r[1],"UNKNOWN"); d=docs.get(pid,{})
             quality=r[9].upper(); primary="INVALID" if quality=="INVALID" else r[7].upper(); queue=d.get("queue","")
@@ -205,7 +244,7 @@ def collect_metrics():
               "sync":"PRESENT","admission":r[2].upper() if r[3]=="BUSINESS_RESEARCH_ADMISSION_V2" else "UNKNOWN",
               "primary":pstate,"download":qstate,"parse":parse_state,
               "category":cat_state,"normalization":norm_state,"crm":crm_state}}
-            rdict["document"]=d; records_stage=rdict
+            rdict["document"]=d; stage_records.append(rdict)
             for name,state in rdict["stages"].items():
                 counts.setdefault(name,{"passed":0,"working":0,"waiting":0,"error":0,"excluded":0,"laws":{"44-ФЗ":0,"223-ФЗ":0,"UNKNOWN":0},"passed_laws":{"44-ФЗ":0,"223-ФЗ":0,"UNKNOWN":0}})
                 z=counts[name]
@@ -217,15 +256,7 @@ def collect_metrics():
                 elif state in ("NOT_RECEIVED","DISABLED","UNKNOWN"): z.setdefault(state.lower(),0); z[state.lower()]+=1
                 z["laws"][law if law in z["laws"] else "UNKNOWN"]+=1
                 if state in ("SUCCESS","COMPLETED","DONE","PRESENT","ELIGIBLE","ACTIVE","NO_DOCUMENT_RESEARCH"): z["passed_laws"][law if law in z["passed_laws"] else "UNKNOWN"]+=1
-        events,first=_event_journal([{
-          "id":int(r[0]),"law":r[1] or "UNKNOWN","stages":{
-           "sync":"PRESENT","admission":r[2].upper() if r[3]=="BUSINESS_RESEARCH_ADMISSION_V2" else "UNKNOWN",
-           "primary":"INVALID" if r[9].upper()=="INVALID" else (r[7].upper() or "WAITING"),"download":docs.get(int(r[0]),{}).get("queue") or "WAITING",
-           "parse":"DONE" if docs.get(int(r[0]),{}).get("rows",0)>0 else "WAITING",
-           "category":"DONE" if int(r[11] or 0)>0 else "WAITING",
-           "normalization":docs.get(int(r[0]),{}).get("normalization") or "WAITING",
-           "crm":"ACTIVE" if int(r[12] or 0)>0 else "WAITING"}}
-          for r in rows])
+        events,first=_event_journal(stage_records)
         medal={}; gate={}; laws={"44-ФЗ":0,"223-ФЗ":0,"UNKNOWN":0}; waiting=working=errors=0; retries=0
         for r in rows:
             law={"LAW44":"44-ФЗ","LAW223":"223-ФЗ"}.get(r[1],"UNKNOWN"); laws[law if law in laws else "UNKNOWN"]+=1
@@ -237,7 +268,7 @@ def collect_metrics():
             elif r[7].upper() in ("RUNNING","PROCESSING"): working+=1
             elif r[7].upper() in ("FAILED","INVALID"): errors+=1
             else: waiting+=1
-        data={"available":True,"captured_at":datetime.now(TZ).isoformat(timespec="seconds"),"source":"crm_procurements distinct canonical CRM IDs created today; current status snapshot","cohort":{"unique":len(rows),"laws":laws},"stages":counts,"primary":{"medals":medal,"quality_gate":gate,"review":gate.get("REVIEW",0),"working":working,"waiting":waiting,"errors":errors,"retries":retries,"done":len(rows)-working-waiting-errors},"events":{"observed_today":events,"history_from":first,"older_history":"UNKNOWN_BEFORE_MONITOR_ACTIVATION"},"records":rows,"documents":docs}
+        data={"available":True,"captured_at":datetime.now(TZ).isoformat(timespec="seconds"),"source":"crm_procurements distinct canonical CRM IDs created today; current status snapshot","cohort":{"unique":len(rows),"laws":laws},"stages":counts,"primary":{"medals":medal,"quality_gate":gate,"review":gate.get("REVIEW",0),"working":working,"waiting":waiting,"errors":errors,"retries":retries,"done":len(rows)-working-waiting-errors},"events":{"stages":events,"history_from":first,"cohort_snapshot_id":datetime.now(TZ).date().strftime("%Y%m%d")+"-"+__import__("hashlib").sha256(",".join(map(str,sorted(ids))).encode()).hexdigest()[:16],"older_history":"UNKNOWN_BEFORE_MONITOR_ACTIVATION"},"records":rows,"documents":docs}
         try:
             with sqlite3.connect("file:/var/lib/crm-system-health/history.sqlite3?mode=ro",uri=True,timeout=2) as hdb:
                 hdb.row_factory=sqlite3.Row
@@ -245,6 +276,10 @@ def collect_metrics():
                 data["cpu_history"]={"points":[[float(x["ts"]),float(x["cpu_pct"])] for x in points],"coverage_sec":max(0,int(time.time()-points[0]["ts"])) if points else 0,"source":"existing crm-system-health-collector history.sqlite3"}
         except Exception:
             data["cpu_history"]={"points":[],"coverage_sec":0,"available":False}
+        try:
+            data["storage_inventory"] = _storage_inventory()
+        except Exception as e:
+            data["storage_inventory"] = {"available":False,"error":type(e).__name__}
         try:
             data["documents_global"]={}
             for x in _psql("document_intelligence", "SELECT status,count(1),count(DISTINCT procurement_id),count(1) FILTER(WHERE lease_expires_at>now()),count(1) FILTER(WHERE heartbeat_at>now()-interval '5 minutes') FROM document_processing_queue GROUP BY status",10):

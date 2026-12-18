@@ -1,0 +1,27 @@
+[Unit]
+Description=Scheduled S13 kiosk analytics refresh (Europe/Moscow)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 07:00:00
+OnCalendar=Mon..Fri *-*-* 08:00:00
+OnCalendar=Mon..Fri *-*-* 09:00:00
+OnCalendar=Mon..Fri *-*-* 10:00:00
+OnCalendar=Mon..Fri *-*-* 11:00:00
+OnCalendar=Mon..Fri *-*-* 12:00:00
+OnCalendar=Mon..Fri *-*-* 14:00:00
+OnCalendar=Mon..Fri *-*-* 16:00:00
+OnCalendar=Mon..Fri *-*-* 22:00:00
+OnCalendar=Sat,Sun *-*-* 10:00:00
+OnCalendar=Sat,Sun *-*-* 11:00:00
+OnCalendar=Sat,Sun *-*-* 12:00:00
+OnCalendar=Sat,Sun *-*-* 14:00:00
+OnCalendar=Sat,Sun *-*-* 16:00:00
+OnCalendar=Sat,Sun *-*-* 22:00:00
+AccuracySec=1min
+RandomizedDelaySec=0
+Persistent=false
+WakeSystem=false
+Unit=s13-kiosk-analytics-refresh.service
+
+[Install]
+WantedBy=timers.target

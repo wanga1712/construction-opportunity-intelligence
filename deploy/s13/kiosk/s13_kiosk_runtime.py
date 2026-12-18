@@ -72,6 +72,20 @@ def _snapshot():
 
 
 module_globals["snapshot"] = _snapshot
+
+class KioskHandler(legacy["H"]):
+    def do_GET(self):
+        if self.path.split("?", 1)[0] == "/internal/refresh-analytics":
+            with _lock:
+                _cache["at"] = 0.0
+                _cache["value"] = None
+            metrics._CACHE.update({"at": 0, "data": None})
+            backlog_globals = getattr(metrics._recovery_backlog, "__globals__", {})
+            if isinstance(backlog_globals.get("_CACHE"), dict):
+                backlog_globals["_CACHE"].update({"at": 0, "data": None})
+            self.path = "/api/metrics"
+        super().do_GET()
+
 legacy["cpu_busy"]()
 threading.Thread(target=legacy["_daily_loop"], daemon=True).start()
-ThreadingHTTPServer((os.environ.get("KIOSK_BIND", "127.0.0.1"), PORT), legacy["H"]).serve_forever()
+ThreadingHTTPServer((os.environ.get("KIOSK_BIND", "127.0.0.1"), PORT), KioskHandler).serve_forever()

@@ -1,0 +1,7 @@
+[Unit]
+Description=Refresh S13 kiosk analytics snapshot (read-only)
+After=s13-dashboard3.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/curl --fail --silent --show-error --max-time 420 --output /dev/null http://127.0.0.1:8897/internal/refresh-analytics
