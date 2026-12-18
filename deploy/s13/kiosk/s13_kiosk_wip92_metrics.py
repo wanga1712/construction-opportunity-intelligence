@@ -6,6 +6,10 @@ from zoneinfo import ZoneInfo
 
 _CACHE = {"at": 0, "data": None}
 TZ = ZoneInfo("Europe/Moscow")
+try:
+    from wip932_recovery_backlog import _groups as _recovery_backlog
+except Exception:
+    _recovery_backlog = None
 EVENT_DB = "/var/lib/crm-system-health/kiosk-stage-events.sqlite3"
 CRM_SQL = r"""
 WITH cohort AS (
@@ -94,9 +98,8 @@ def _commercial_result():
         pid=int(r[0]); n=normalized.get(pid,(False,None))
         if not n[0]: continue
         law=r[1] if r[1] in law_counts else "UNKNOWN"; track=r[2]; cat=r[3]; sub=r[4]; medal=r[5].upper()
-        stamps=[x for x in (r[6],n[1]) if x]
-        try: is_today=max(datetime.fromisoformat(x.replace("Z","+00:00")).astimezone(TZ).date() for x in stamps)==today
-        except Exception: is_today=False
+        # No authoritative first-publication event exists in these rows.
+        is_today=False
         x=by_proc.setdefault(pid,{"law":law,"tracks":set(),"medals":set(),"rows":[]})
         x["tracks"].add(track); x["medals"].add(medal); x["rows"].append(r)
         oid=(pid,cat,sub,track); opportunities.add(oid); categories.add(cat)
@@ -110,20 +113,25 @@ def _commercial_result():
         law_counts[x["law"]]+=1
         if pid in today_ids: new_laws[x["law"]]+=1
         for r in x["rows"]:
-            if r[8]=="torgi" and r[9] not in ("awarded","cancelled") and r[2] not in ("" ,): trading.add(pid)
-            if x["law"]=="LAW44" and r[10]: execution44.add(pid)
-            if x["law"]=="LAW223" and (r[8]=="razygranye" or r[9]=="awarded") and (r[11] or r[12]): estimated223.add(pid)
-    new_medals={k:len(v & today_ids) for k,v in medals.items()}
+            # A closed submission window awaiting source outcome is not active bidding.
+            if r[9].lower() in ("submission_open", "open") and r[8]=="torgi":
+                trading.add(pid)
+            # Count execution only with a signed 44-FZ contract and a demonstrably current execution window.
+            if x["law"]=="LAW44" and r[10] and (r[11] or r[12]): execution44.add(pid)
+    new_medals={k:None for k in medals}
     trading_medals={k:len(trading & v) for k,v in medals.items()}
-    execution_proc=execution44|estimated223
-    execution_law={"LAW44":len(execution44),"LAW223":len(estimated223)}
-    execution_new={"LAW44":len(execution44 & today_ids),"LAW223":len(estimated223 & today_ids)}
+    execution_proc=execution44
+    execution_law={"LAW44":len(execution44),"LAW223":0}
+    execution_new={"LAW44":None,"LAW223":None}
+    waiting_outcome={int(r[0]) for r in rows if int(r[0]) in by_proc and r[9].lower() in ("submission_closed_waiting_award","waiting_source_outcome")}
+    awarded_unverified={int(r[0]) for r in rows if int(r[0]) in by_proc and r[9].lower()=="awarded" and int(r[0]) not in execution_proc}
+    unavailable=by_proc.keys()-trading-execution_proc
     all_values=[]; value_unknown=False
     for r in rows:
         if int(r[0]) in by_proc:
             try: all_values.append(float(r[7]))
             except Exception: value_unknown=True
-    return {"available":True,"source":"CURRENT confirmed ACTIVE opportunities intersect latest successful complete normalization","ready_procurements":len(by_proc),"new_today":len(today_ids),"by_law":law_counts,"new_by_law":new_laws,"opportunities":len(opportunities),"new_opportunities":len(opportunity_today),"unique_categories":len(categories),"new_unique_categories":len(category_today),"medal_procurements":{k:len(v) for k,v in medals.items()},"new_medal_procurements":new_medals,"track_procurements":{k:len(v) for k,v in tracks.items()},"trading":{"total":len(trading),"new_today":len(trading & today_ids),"new_by_track":{"DIRECT_SUPPLY":len(trading & tracks["DIRECT_SUPPLY"] & today_ids),"OBJECT_PROJECT":len(trading & tracks["OBJECT_PROJECT"] & today_ids)},"direct_supply":len(trading & tracks["DIRECT_SUPPLY"]),"object_project":len(trading & tracks["OBJECT_PROJECT"]),"medals":trading_medals,"new_medals":{k:len(trading & v & today_ids) for k,v in medals.items()}},"execution":{"total":len(execution_proc),"new_today":len(execution_proc & today_ids),"by_law":execution_law,"new_by_law":execution_new,"44_confirmed":len(execution44),"223_estimated_period":len(estimated223),"medals":{k:len(execution_proc & v) for k,v in medals.items()},"new_medals":{k:len(execution_proc & v & today_ids) for k,v in medals.items()}},"new_medal_procurements":new_medals,"expected_value":sum(all_values) if all_values and not value_unknown else None,"daily_history":"Historical publication timestamps absent; new-today uses confirmed_at and complete normalization updated_at as readiness evidence"}
+    return {"available":True,"source":"CURRENT confirmed ACTIVE opportunities intersect latest successful complete normalization","ready_procurements":len(by_proc),"new_today":None,"by_law":law_counts,"new_by_law":None,"opportunities":len(opportunities),"new_opportunities":None,"unique_categories":len(categories),"new_unique_categories":None,"daily_history":"UNKNOWN: no authoritative first-commercial-publication event before kiosk observation began","medal_procurements":{k:len(v) for k,v in medals.items()},"new_medal_procurements":new_medals,"track_procurements":{k:len(v) for k,v in tracks.items()},"trading":{"total":len(trading),"new_today":None,"new_by_track":{"DIRECT_SUPPLY":None,"OBJECT_PROJECT":None},"direct_supply":len(trading & tracks["DIRECT_SUPPLY"]),"object_project":len(trading & tracks["OBJECT_PROJECT"]),"medals":trading_medals,"new_medals":{k:None for k in medals}},"execution":{"total":len(execution_proc),"new_today":None,"by_law":execution_law,"new_by_law":execution_new,"44_confirmed":len(execution44),"223_estimated_period":0,"medals":{k:len(execution_proc & v) for k,v in medals.items()},"new_medals":{k:None for k in medals}},"new_medal_procurements":new_medals,"temporarily_unavailable":{"total":len(unavailable),"by_law":{k:sum(1 for pid in unavailable if by_proc[pid]["law"]==k) for k in law_counts},"waiting_source_outcome":len(waiting_outcome),"awarded_execution_period_unverified":len(awarded_unverified)},"expected_value":sum(all_values) if all_values and not value_unknown else None}
 
 def _commission_snapshot():
     q="""SELECT p.id,CASE WHEN p.source_table LIKE '%44%' THEN 'LAW44' WHEN p.source_table LIKE '%223%' THEN 'LAW223' ELSE 'UNKNOWN' END FROM crm_procurements p JOIN crm_procurement_scope_authority a ON a.procurement_id=p.id AND a.source_lifecycle='WAITING_SOURCE_OUTCOME' AND a.procurement_scope_type IN ('DESIGN_PROJECT','WORKS_WITH_EMBEDDED_PRODUCTS') WHERE EXISTS (SELECT 1 FROM crm_procurement_category_opportunities o WHERE o.procurement_id=p.id AND o.status='CURRENT' AND o.commercial_state IN ('ACTIVE','FOLLOW_UP_AWARDED') AND o.opportunity_track<>'DIRECT_SUPPLY') AND p.crm_stage NOT IN ('razygranye','execution') AND p.award_status NOT IN ('awarded','cancelled')"""
@@ -157,7 +165,7 @@ def _commission_snapshot():
     return {"available":True,"source":"WAITING_SOURCE_OUTCOME + object/project scope + accepted commercial opportunity; direct supply and awarded excluded","waiting_now":len(ids),"by_law":{"LAW44":sum(1 for v in ids.values() if v=="LAW44"),"LAW223":sum(1 for v in ids.values() if v=="LAW223")},"opening_balance":opening[0] if opening_valid else None,"opening_by_law":{"LAW44":opening[1] if opening_valid else None,"LAW223":opening[2] if opening_valid else None},"opening_observed_at":opening[3],"opening_valid":opening_valid,"daily":{"entered":None,"transferred":None,"excluded":None,"awarded":None,"cancelled":None,"history":"UNKNOWN before monitor activation"},"daily_observed_events":[{"kind":x[0],"law":x[1],"count":int(x[2])} for x in today_events]}
 
 def collect_metrics():
-    if _CACHE["data"] is not None and time.monotonic()-_CACHE["at"]<30: return _CACHE["data"]
+    if _CACHE["data"] is not None and time.monotonic()-_CACHE["at"]<300: return _CACHE["data"]
     try:
         rows=_psql("crm",CRM_SQL,20)
         ids=[int(r[0]) for r in rows]
@@ -252,6 +260,10 @@ def collect_metrics():
             pass
         # Lifecycle events are not available with reliable history and object/project scope.
         data["commission_buffer"]={"available":False,"reason":"UNKNOWN: scoped object/project lifecycle event history is unavailable","daily":{"entered":None,"awarded":None,"cancelled":None,"transferred":None,"repeat_qualification":None},"opening_balance":None,"waiting_now":None,"by_law":{"44-ФЗ":None,"223-ФЗ":None}}
+        try:
+            data["recovery_backlog"] = _recovery_backlog() if _recovery_backlog else {"available":False,"reason":"recovery backlog module unavailable"}
+        except Exception as e:
+            data["recovery_backlog"] = {"available":False,"error":type(e).__name__}
         try:
             data["commercial_product"] = _commercial_result()
         except Exception as e:
