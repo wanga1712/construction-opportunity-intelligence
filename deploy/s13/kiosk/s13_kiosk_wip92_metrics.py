@@ -73,6 +73,89 @@ def _event_journal(records):
         first=db.execute("SELECT min(observed_at) FROM stage_event").fetchone()[0]
     return {k:int(v) for k,v in counts},first
 
+
+def _commercial_result():
+    """Current confirmed category opportunities with complete latest normalization."""
+    ids=[int(x[0]) for x in _psql("crm", "SELECT DISTINCT p.id,'X' FROM crm_procurements p JOIN crm_procurement_category_opportunities o ON o.procurement_id=p.id AND o.status='CURRENT' AND o.commercial_state='ACTIVE' AND o.confirmed_at IS NOT NULL AND o.commercial_category_code IS NOT NULL ORDER BY p.id",20)]
+    normalized={}
+    for start in range(0,len(ids),3000):
+        chunk=ids[start:start+3000]
+        nq="SELECT DISTINCT ON(procurement_id) procurement_id,status,coverage_complete,updated_at::text FROM estimate_row_normalization_procurements WHERE procurement_id=ANY(ARRAY["+",".join(map(str,chunk))+" ]::bigint[]) ORDER BY procurement_id,updated_at DESC,run_id DESC"
+        for x in _psql("document_intelligence",nq,25):
+            normalized[int(x[0])]=(x[1].upper() in ("COMPLETED","SUCCESS") and x[2].lower() in ("true","t","1"),x[3])
+    q="""SELECT p.id,CASE WHEN p.source_table LIKE '%44%' THEN 'LAW44' WHEN p.source_table LIKE '%223%' THEN 'LAW223' ELSE 'UNKNOWN' END,coalesce(o.opportunity_track,'UNKNOWN'),coalesce(o.commercial_category_code,''),coalesce(o.commercial_subcategory_code,''),coalesce(o.current_effective_medal,'UNKNOWN'),coalesce(o.confirmed_at::text,''),coalesce(o.expected_category_value::text,''),coalesce(p.crm_stage,''),coalesce(p.award_status,''),coalesce(p.contract_signed_at::text,''),coalesce(p.delivery_start_date::text,''),coalesce(p.delivery_end_date::text,'') FROM crm_procurements p JOIN crm_procurement_category_opportunities o ON o.procurement_id=p.id AND o.status='CURRENT' AND o.commercial_state='ACTIVE' AND o.confirmed_at IS NOT NULL AND o.commercial_category_code IS NOT NULL ORDER BY p.id"""
+    today=datetime.now(TZ).date()
+    by_proc={}; opportunities=set(); categories=set(); medals={k:set() for k in ("GOLD","SILVER","BRONZE","WOOD")}
+    tracks={k:set() for k in ("DIRECT_SUPPLY","OBJECT_PROJECT","DESIGN","OTHER")}
+    opportunity_medals={k:set() for k in medals}; opportunity_today=set(); category_today=set(); today_ids=set(); trading=set(); execution44=set(); estimated223=set()
+    law_counts={k:0 for k in ("LAW44","LAW223","UNKNOWN")}; new_laws=dict.fromkeys(law_counts,0)
+    rows=_psql("crm",q,30)
+    for r in rows:
+        pid=int(r[0]); n=normalized.get(pid,(False,None))
+        if not n[0]: continue
+        law=r[1] if r[1] in law_counts else "UNKNOWN"; track=r[2]; cat=r[3]; sub=r[4]; medal=r[5].upper()
+        stamps=[x for x in (r[6],n[1]) if x]
+        try: is_today=max(datetime.fromisoformat(x.replace("Z","+00:00")).astimezone(TZ).date() for x in stamps)==today
+        except Exception: is_today=False
+        x=by_proc.setdefault(pid,{"law":law,"tracks":set(),"medals":set(),"rows":[]})
+        x["tracks"].add(track); x["medals"].add(medal); x["rows"].append(r)
+        oid=(pid,cat,sub,track); opportunities.add(oid); categories.add(cat)
+        if is_today: today_ids.add(pid); opportunity_today.add(oid); category_today.add(cat)
+        if medal in medals: medals[medal].add(pid); opportunity_medals[medal].add(oid)
+        if track=="DIRECT_SUPPLY": tracks["DIRECT_SUPPLY"].add(pid)
+        elif track in ("EMBEDDED_MATERIAL","OBJECT_PROJECT","WORKS_WITH_EMBEDDED_PRODUCTS"): tracks["OBJECT_PROJECT"].add(pid)
+        elif track.startswith("DESIGN"): tracks["DESIGN"].add(pid)
+        else: tracks["OTHER"].add(pid)
+    for pid,x in by_proc.items():
+        law_counts[x["law"]]+=1
+        if pid in today_ids: new_laws[x["law"]]+=1
+        for r in x["rows"]:
+            if r[8]=="torgi" and r[9] not in ("awarded","cancelled") and r[2] not in ("" ,): trading.add(pid)
+            if x["law"]=="LAW44" and r[10]: execution44.add(pid)
+            if x["law"]=="LAW223" and (r[8]=="razygranye" or r[9]=="awarded") and (r[11] or r[12]): estimated223.add(pid)
+    new_medals={k:len(v & today_ids) for k,v in medals.items()}
+    trading_medals={k:len(trading & v) for k,v in medals.items()}
+    execution_proc=execution44|estimated223
+    execution_law={"LAW44":len(execution44),"LAW223":len(estimated223)}
+    execution_new={"LAW44":len(execution44 & today_ids),"LAW223":len(estimated223 & today_ids)}
+    all_values=[]; value_unknown=False
+    for r in rows:
+        if int(r[0]) in by_proc:
+            try: all_values.append(float(r[7]))
+            except Exception: value_unknown=True
+    return {"available":True,"source":"CURRENT confirmed ACTIVE opportunities intersect latest successful complete normalization","ready_procurements":len(by_proc),"new_today":len(today_ids),"by_law":law_counts,"new_by_law":new_laws,"opportunities":len(opportunities),"new_opportunities":len(opportunity_today),"unique_categories":len(categories),"new_unique_categories":len(category_today),"medal_procurements":{k:len(v) for k,v in medals.items()},"new_medal_procurements":new_medals,"track_procurements":{k:len(v) for k,v in tracks.items()},"trading":{"total":len(trading),"new_today":len(trading & today_ids),"new_by_track":{"DIRECT_SUPPLY":len(trading & tracks["DIRECT_SUPPLY"] & today_ids),"OBJECT_PROJECT":len(trading & tracks["OBJECT_PROJECT"] & today_ids)},"direct_supply":len(trading & tracks["DIRECT_SUPPLY"]),"object_project":len(trading & tracks["OBJECT_PROJECT"]),"medals":trading_medals,"new_medals":{k:len(trading & v & today_ids) for k,v in medals.items()}},"execution":{"total":len(execution_proc),"new_today":len(execution_proc & today_ids),"by_law":execution_law,"new_by_law":execution_new,"44_confirmed":len(execution44),"223_estimated_period":len(estimated223),"medals":{k:len(execution_proc & v) for k,v in medals.items()},"new_medals":{k:len(execution_proc & v & today_ids) for k,v in medals.items()}},"new_medal_procurements":new_medals,"expected_value":sum(all_values) if all_values and not value_unknown else None,"daily_history":"Historical publication timestamps absent; new-today uses confirmed_at and complete normalization updated_at as readiness evidence"}
+
+def _commission_snapshot():
+    q="""SELECT p.id,CASE WHEN p.source_table LIKE '%44%' THEN 'LAW44' WHEN p.source_table LIKE '%223%' THEN 'LAW223' ELSE 'UNKNOWN' END FROM crm_procurements p JOIN crm_procurement_scope_authority a ON a.procurement_id=p.id AND a.source_lifecycle='WAITING_SOURCE_OUTCOME' AND a.procurement_scope_type IN ('DESIGN_PROJECT','WORKS_WITH_EMBEDDED_PRODUCTS') WHERE EXISTS (SELECT 1 FROM crm_procurement_category_opportunities o WHERE o.procurement_id=p.id AND o.status='CURRENT' AND o.commercial_state IN ('ACTIVE','FOLLOW_UP_AWARDED') AND o.opportunity_track<>'DIRECT_SUPPLY') AND p.crm_stage NOT IN ('razygranye','execution') AND p.award_status NOT IN ('awarded','cancelled')"""
+    rows=_psql("crm",q,20); ids={int(x[0]):x[1] for x in rows}; now=datetime.now(TZ); day=now.date().isoformat()
+    os.makedirs(os.path.dirname(EVENT_DB),exist_ok=True)
+    with sqlite3.connect(EVENT_DB,timeout=3) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS commission_observation(procurement_id INTEGER PRIMARY KEY,law TEXT,state TEXT,first_seen TEXT,last_seen TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS commission_event(id INTEGER PRIMARY KEY,procurement_id INTEGER,law TEXT,kind TEXT,observed_at TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS commission_day(day TEXT PRIMARY KEY,observed_at TEXT,opening_count INTEGER,opening_44 INTEGER,opening_223 INTEGER)")
+        opening=db.execute("SELECT opening_count,opening_44,opening_223,observed_at FROM commission_day WHERE day=?",(day,)).fetchone()
+        first_snapshot=opening is None
+        if first_snapshot:
+            c44=sum(1 for v in ids.values() if v=="LAW44"); c223=sum(1 for v in ids.values() if v=="LAW223")
+            db.execute("INSERT INTO commission_day VALUES(?,?,?,?,?)",(day,now.isoformat(timespec="seconds"),len(ids),c44,c223)); opening=(len(ids),c44,c223,now.isoformat(timespec="seconds"))
+        for pid,law in ids.items():
+            old=db.execute("SELECT state FROM commission_observation WHERE procurement_id=?",(pid,)).fetchone()
+            if old is None:
+                kind="BASELINE" if first_snapshot else "ENTERED_BUFFER"
+                db.execute("INSERT INTO commission_observation VALUES(?,?,?,?,?)",(pid,law,"WAITING",now.isoformat(),now.isoformat())); db.execute("INSERT INTO commission_event(procurement_id,law,kind,observed_at) VALUES(?,?,?,?)",(pid,law,kind,now.isoformat()))
+            else:
+                if old[0]!="WAITING": db.execute("INSERT INTO commission_event(procurement_id,law,kind,observed_at) VALUES(?,?,?,?)",(pid,law,"REENTERED_BUFFER",now.isoformat()))
+                db.execute("UPDATE commission_observation SET law=?,state='WAITING',last_seen=? WHERE procurement_id=?",(law,now.isoformat(),pid))
+        previous={int(x[0]):x[1] for x in db.execute("SELECT procurement_id,law FROM commission_observation WHERE state='WAITING'").fetchall()}
+        for pid,law in previous.items():
+            if pid not in ids:
+                db.execute("UPDATE commission_observation SET state='LEFT',last_seen=? WHERE procurement_id=?",(now.isoformat(),pid)); db.execute("INSERT INTO commission_event(procurement_id,law,kind,observed_at) VALUES(?,?,?,?)",(pid,law,"LEFT_BUFFER",now.isoformat()))
+        db.commit()
+        today_events=db.execute("SELECT kind,law,count(DISTINCT procurement_id) FROM commission_event WHERE observed_at>=? GROUP BY kind,law",(day+"T00:00:00",)).fetchall()
+    try: opening_time=datetime.fromisoformat(opening[3]); opening_valid=opening_time.date()==now.date() and opening_time.time().hour==0 and opening_time.time().minute<5
+    except Exception: opening_valid=False
+    return {"available":True,"source":"WAITING_SOURCE_OUTCOME + object/project scope + accepted commercial opportunity; direct supply and awarded excluded","waiting_now":len(ids),"by_law":{"LAW44":sum(1 for v in ids.values() if v=="LAW44"),"LAW223":sum(1 for v in ids.values() if v=="LAW223")},"opening_balance":opening[0] if opening_valid else None,"opening_by_law":{"LAW44":opening[1] if opening_valid else None,"LAW223":opening[2] if opening_valid else None},"opening_observed_at":opening[3],"opening_valid":opening_valid,"daily":{"entered":None,"transferred":None,"excluded":None,"awarded":None,"cancelled":None,"history":"UNKNOWN before monitor activation"},"daily_observed_events":[{"kind":x[0],"law":x[1],"count":int(x[2])} for x in today_events]}
+
 def collect_metrics():
     if _CACHE["data"] is not None and time.monotonic()-_CACHE["at"]<30: return _CACHE["data"]
     try:
@@ -169,6 +252,14 @@ def collect_metrics():
             pass
         # Lifecycle events are not available with reliable history and object/project scope.
         data["commission_buffer"]={"available":False,"reason":"UNKNOWN: scoped object/project lifecycle event history is unavailable","daily":{"entered":None,"awarded":None,"cancelled":None,"transferred":None,"repeat_qualification":None},"opening_balance":None,"waiting_now":None,"by_law":{"44-ФЗ":None,"223-ФЗ":None}}
+        try:
+            data["commercial_product"] = _commercial_result()
+        except Exception as e:
+            data["commercial_product"] = {"available":False,"error":type(e).__name__}
+        try:
+            data["commission_buffer"] = _commission_snapshot()
+        except Exception as e:
+            data["commission_buffer"] = {"available":False,"error":type(e).__name__,"waiting_now":None,"opening_balance":None}
         _CACHE.update({"at":time.monotonic(),"data":data}); return data
     except Exception as e:
         return {"available":False,"error":type(e).__name__}

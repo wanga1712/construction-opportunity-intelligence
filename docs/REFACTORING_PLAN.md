@@ -692,3 +692,12 @@ Python 3.13 и откат:
 - Проверка: `systemctl is-active crm-streamlit` и `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8504/`; ожидается `active` и `200`.
 
 WIP-8.4 HTTP boundary update: targeted tests PASS; installed hash-pinned patch and two-request real canary PASS (wire interval 5.440601118s); original consumers restored. Same isolated 484-cohort run resumed; full results pending. See WIP_8_4_HTTP_START_BOUNDARY_AND_FULL_RUN.md.
+
+
+## WIP-9.3.2: PARTIAL; STAGING REJECTED
+
+- State: PARTIAL; production kiosk was not changed.
+- Read-only commercial aggregate verified: 9 fully normalized procurement IDs, 9 CURRENT confirmed opportunities, 1 distinct category; procurement counts by law: 5 (44-FZ), 4 (223-FZ). Accepted category medal counts by distinct procurement: GOLD 0, SILVER 1, BRONZE 2, WOOD 6. Trading subset: 5; execution subset: 1 (223-FZ estimated period, not confirmed contract execution). Today's increment: 0 based on available confirmation/normalization timestamps; authoritative publication history is missing.
+- Commission snapshot verified: 5 relevant object/project procurement IDs waiting (44-FZ 0, 223-FZ 5). Midnight opening balance and historical daily transitions remain UNKNOWN because monitoring began after midnight; the first observed snapshot is not treated as an opening balance.
+- Staging exposed a rendering defect in the modified CRM panel and corrupted changed labels. The edited HTML was restored to the accepted base version. No kiosk service, PRIMARY service, document worker, queue, or business rule was changed.
+- Remaining: fix staging rendering in UTF-8-safe edits; derive current backlog for every stage from authoritative full-workset sources; expose only evidence-backed daily commission transitions; pass staging/browser acceptance and physical-display acceptance before production deployment.
