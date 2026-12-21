@@ -51,6 +51,7 @@ def reevaluate_primary_opportunity(
     character = str(row.get("procurement_character") or "UNKNOWN").upper()
     remaining = None
     timing = None
+    execution_clock = None
     if lc == "OPEN":
         timing = compute_active_commercial_timing(
             procurement_start_at=row.get("procurement_start_at") or mi.get("procurement_start_at"),
@@ -71,15 +72,23 @@ def reevaluate_primary_opportunity(
     elif lc == "WAITING_SOURCE_OUTCOME":
         commercial_state, relevance = "WAITING_SOURCE_OUTCOME", "UNKNOWN"
     elif lc == "AWARDED":
-        commercial_state, relevance = "AWARDED", "NOT_CURRENT"
+        commercial_state = "AWARDED"
+        execution_clock = clock_from_model_input(mi or row, as_of=as_of)
+        execution_remaining = execution_clock.execution_remaining_days
+        if character == "OBJECT_PROJECT" and execution_remaining is not None:
+            relevance = "CURRENT" if float(execution_remaining) >= 0 else "NOT_CURRENT"
+        else:
+            relevance = "UNKNOWN"
     elif lc == "TERMINAL_NO_RESULT":
         commercial_state, relevance = "TERMINAL_NO_RESULT", "NOT_CURRENT"
     else:
         commercial_state, relevance = "UNKNOWN", "UNKNOWN"
 
-    object_project_potential = character == "OBJECT_PROJECT" and lc in {
-        "WAITING_SOURCE_OUTCOME", "AWARDED", "TERMINAL_NO_RESULT"
-    }
+    object_project_potential = character == "OBJECT_PROJECT" and (
+        lc in {"WAITING_SOURCE_OUTCOME", "AWARDED"}
+        and (lc != "AWARDED" or (execution_clock.execution_remaining_days is not None
+                                 and float(execution_clock.execution_remaining_days) >= 0))
+    )
     event = {
         "procurement_id": row.get("procurement_id"),
         "evaluated_at": (now or datetime.now(timezone.utc)).isoformat(),

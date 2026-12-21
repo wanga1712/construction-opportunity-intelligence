@@ -484,3 +484,29 @@ def test_top5_active_and_awarded_gates_separate() -> None:
     mixed, _ = rank_manager_objects(objs)
     assert mixed[0]["lifecycle"] == "AWARDED"
     assert lanes["TOP_5_ACTIVE"][0]["procurement_id"] == 100
+
+
+def test_primary_awarded_object_project_remains_current_with_valid_execution_end():
+    from datetime import date
+    from src.services.commercial_routing_v3.daily_medal_reevaluation import reevaluate_primary_opportunity
+    result = reevaluate_primary_opportunity({
+        "procurement_id": 991, "primary_initial_medal": "WOOD",
+        "primary_current_medal": "WOOD", "normalized_lifecycle": "AWARDED",
+        "procurement_character": "OBJECT_PROJECT",
+        "model_input": {"delivery_start_at": "2026-12-01", "delivery_end_at": "2027-01-31"},
+    }, as_of=date(2026, 12, 21))
+    assert result["commercial_relevance"] == "CURRENT"
+    assert result["object_project_potential"] is True
+    assert result["primary_current_medal"] == "WOOD"
+
+
+def test_primary_awarded_object_project_is_unknown_without_execution_dates():
+    from datetime import date
+    from src.services.commercial_routing_v3.daily_medal_reevaluation import reevaluate_primary_opportunity
+    result = reevaluate_primary_opportunity({
+        "procurement_id": 992, "primary_initial_medal": "GOLD",
+        "normalized_lifecycle": "AWARDED", "procurement_character": "OBJECT_PROJECT",
+        "model_input": {},
+    }, as_of=date(2026, 12, 21))
+    assert result["commercial_relevance"] == "UNKNOWN"
+    assert result["object_project_potential"] is False
