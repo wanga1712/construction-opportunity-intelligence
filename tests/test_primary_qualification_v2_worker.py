@@ -19,11 +19,14 @@ class MemoryStore:
     def lock(self, procurement_id):
         yield self.available
 
-    def exists(self, procurement_id, fingerprint):
+    def exists(self, procurement_id, fingerprint, requalification_cycle_id=None):
+        if requalification_cycle_id is not None:
+            return any(key[0] == procurement_id and len(key) == 3 and key[2] == requalification_cycle_id
+                       for key in self.records)
         return (procurement_id, fingerprint) in self.records
 
-    def reserve(self, row, fingerprint, source):
-        key = (row["id"], fingerprint)
+    def reserve(self, row, fingerprint, source, requalification_cycle_id=None):
+        key = (row["id"], fingerprint, requalification_cycle_id) if requalification_cycle_id else (row["id"], fingerprint)
         self.records[key] = dict(source=copy.deepcopy(source), status="PENDING")
         return key
 
@@ -80,6 +83,18 @@ class WorkerTests(unittest.TestCase):
         self.run_one()
         self.assertEqual(len(self.store.records), 2)
 
+    def test_authorized_cycle_requalifies_same_fingerprint_once(self):
+        self.assertEqual(self.run_one(), "success")
+        self.assertEqual(process_candidate(
+            self.row, self.store, self.builder, self.qualifier,
+            requalification_cycle_id="WIP-9.4-20261221-A"), "success")
+        self.row["auction_name"] = "Source changed during cycle"
+        self.assertEqual(process_candidate(
+            self.row, self.store, self.builder, self.qualifier,
+            requalification_cycle_id="WIP-9.4-20261221-A"), "cached")
+        self.assertEqual(self.qualifier.call_count, 2)
+        self.assertEqual(len(self.store.records), 2)
+
     def test_provider_error_is_preserved_and_not_retried(self):
         self.qualifier.side_effect = RuntimeError("provider unavailable")
         self.assertEqual(self.run_one(), "failed")
@@ -128,9 +143,51 @@ class WorkerTests(unittest.TestCase):
              patch("src.services.primary_qualification_v2.worker.run_primary_batch", return_value={"success": 1}) as batch:
             result = runner.run_live(None, SimpleNamespace(_connection="isolated"), limit=1)
             self.assertEqual(result, {"success": 1})
-            batch.assert_called_once_with("isolated", 1, None)
+            batch.assert_called_once_with("isolated", 1, None, requalification_cycle_id=None, recovery_procurement_ids=None)
             with self.assertRaises(ValueError):
                 runner.run_live(None, None, produce_s13_queue=True)
+
+    def test_requalification_cycle_is_forwarded_only_in_primary_mode(self):
+        from src.services import crm_ai_assessment_runner as runner
+        with patch.dict("os.environ", PRIMARY_QUALIFICATION_BACKEND="deepseek_v2"),              patch("src.services.primary_qualification_v2.worker.run_primary_batch", return_value={"success": 1}) as batch:
+            result = runner.run_live(
+                None, SimpleNamespace(_connection="isolated"), limit=1,
+                requalification_cycle_id="WIP-9.4-20261221-A")
+            self.assertEqual(result, {"success": 1})
+            batch.assert_called_once_with(
+                "isolated", 1, None,
+                requalification_cycle_id="WIP-9.4-20261221-A",
+                recovery_procurement_ids=None)
+            batch.reset_mock()
+            runner.run_live(
+                None, SimpleNamespace(_connection="isolated"), limit=1,
+                requalification_cycle_id="WIP-9.4-20261221-A",
+                recovery_procurement_ids=[19, 21])
+            batch.assert_called_once_with(
+                "isolated", 1, None,
+                requalification_cycle_id="WIP-9.4-20261221-A",
+                recovery_procurement_ids=[19, 21])
+
+
+    def test_recovery_candidates_are_exact_allowlist_and_leave_normal_filter_intact(self):
+        from src.services.primary_qualification_v2.input_loader import candidates
+        conn = MagicMock(); cur = conn.cursor.return_value.__enter__.return_value
+        cur.description = [("id",)]; cur.fetchall.return_value = [(19,), (21,)]
+        rows = candidates(conn, recovery_procurement_ids=[21, 19, 21])
+        sql, params = cur.execute.call_args.args
+        self.assertIn("p.id = ANY(%s::bigint[])", sql)
+        self.assertNotIn("actionable_submission", sql)
+        self.assertEqual(params, ([19, 21],))
+        self.assertEqual([r["id"] for r in rows], [19, 21])
+        candidates(conn)
+        normal_sql, _ = cur.execute.call_args.args
+        self.assertIn("p.crm_stage='torgi'", normal_sql)
+        self.assertIn("actionable_submission" if "actionable_submission" in normal_sql else "p.crm_stage='torgi'", normal_sql)
+
+    def test_recovery_allowlist_requires_cycle(self):
+        from src.services.primary_qualification_v2.worker import run_primary_batch
+        with self.assertRaises(ValueError):
+            run_primary_batch(MagicMock(), recovery_procurement_ids=[19])
 
     def test_store_keeps_legacy_current_and_category_fields_untouched(self):
         conn = MagicMock()

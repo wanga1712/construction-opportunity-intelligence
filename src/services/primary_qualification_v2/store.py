@@ -1,5 +1,6 @@
 """Namespaced append-only primary history in the existing assessment journal."""
 import json
+import re
 from contextlib import contextmanager
 
 from .projection import SCOPE, PROMPT_SHA
@@ -31,18 +32,36 @@ class AssessmentStore:
                     cur.execute("SELECT pg_advisory_unlock(821, %s)", (procurement_id,))
                 self.conn.commit()
 
-    def exists(self, procurement_id, fingerprint):
+    def exists(self, procurement_id, fingerprint, requalification_cycle_id=None):
         """Block duplicates; allow one retry only after a non-billable 404."""
         with self.conn.cursor() as cur:
-            cur.execute("""SELECT status, normalized_result FROM procurement_ai_assessments
-                WHERE procurement_id=%s AND input_fingerprint=%s
-                  AND normalized_result->>'scope'=%s
-                ORDER BY assessment_version DESC, id DESC""",
-                        (procurement_id, fingerprint, SCOPE))
+            if requalification_cycle_id is None:
+                cur.execute("""SELECT status, normalized_result FROM procurement_ai_assessments
+                    WHERE procurement_id=%s AND input_fingerprint=%s
+                      AND normalized_result->>'scope'=%s
+                    ORDER BY assessment_version DESC, id DESC""",
+                            (procurement_id, fingerprint, SCOPE))
+            else:
+                cur.execute("""SELECT status, normalized_result FROM procurement_ai_assessments
+                    WHERE procurement_id=%s
+                      AND normalized_result->>'scope'=%s
+                    ORDER BY assessment_version DESC, id DESC""",
+                            (procurement_id, SCOPE))
             rows = cur.fetchall()
         self.conn.commit()
         if not rows:
             return False
+        if requalification_cycle_id is not None:
+            if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._:-]{2,95}$", requalification_cycle_id):
+                raise ValueError("invalid requalification cycle id")
+            for row in rows:
+                value = row.get("normalized_result") if isinstance(row, dict) else row[1]
+                if isinstance(value, str):
+                    value = json.loads(value)
+                if isinstance(value, dict) and value.get("requalification_cycle_id") == requalification_cycle_id:
+                    return True
+            statuses = [r.get("status") if isinstance(r, dict) else r[0] for r in rows]
+            return "PENDING" in statuses
         latest = rows[0]
         if isinstance(latest, dict):
             status, value = latest['status'], latest['normalized_result']
@@ -62,12 +81,15 @@ class AssessmentStore:
         )
         return not retryable
 
-    def reserve(self, row, fingerprint, source):
+    def reserve(self, row, fingerprint, source, requalification_cycle_id=None):
         # is_current FALSE deliberately leaves legacy/category decisions intact.
         # Store exact input before issuing a paid request. PENDING after a crash
         # requires explicit reconciliation; it must not cause another API call.
+        if requalification_cycle_id is not None and not re.match(
+                r"^[A-Za-z0-9][A-Za-z0-9._:-]{2,95}$", requalification_cycle_id):
+            raise ValueError("invalid requalification cycle id")
         data = dict(scope=SCOPE, technical_status="PENDING", source=source,
-                    prompt_sha256=PROMPT_SHA,
+                    prompt_sha256=PROMPT_SHA, requalification_cycle_id=requalification_cycle_id,
                     canonical_identity=dict(procurement_id=row["id"],
                                             source_table=row["source_table"],
                                             source_id=str(row["source_id"])),

@@ -1500,6 +1500,8 @@ def run_live(
     produce_s13_queue: bool = False,
     force_reassess: bool = False,
     reassess_reason: str = "",
+    requalification_cycle_id: Optional[str] = None,
+    recovery_procurement_ids: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
     from src.services.commercial_routing_v3.processing_lease import reclaim_stale_running
 
@@ -1508,7 +1510,12 @@ def run_live(
         if group_name or produce_s13_queue or force_reassess:
             raise ValueError("DeepSeek primary mode does not dispatch categories, documents or forced retries")
         from src.services.primary_qualification_v2.worker import run_primary_batch
-        return run_primary_batch(crm_db._connection, limit, procurement_id)
+        return run_primary_batch(
+            crm_db._connection, limit, procurement_id,
+            requalification_cycle_id=requalification_cycle_id,
+            recovery_procurement_ids=recovery_procurement_ids)
+    if requalification_cycle_id is not None or recovery_procurement_ids is not None:
+        raise ValueError("recovery cycles are supported only by DeepSeek primary mode")
     if backend != "legacy":
         raise ValueError("Unknown PRIMARY_QUALIFICATION_BACKEND")
 

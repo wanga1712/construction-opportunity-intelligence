@@ -7,15 +7,16 @@ from .runtime import qualify_primary_v2
 from .store import AssessmentStore
 
 
-def process_candidate(row, store, input_builder, qualifier=qualify_primary_v2):
+def process_candidate(row, store, input_builder, qualifier=qualify_primary_v2,
+                      requalification_cycle_id=None):
     fingerprint = canonical_fingerprint(row)
     with store.lock(row["id"]) as acquired:
         if not acquired:
             return "busy"
-        if store.exists(row["id"], fingerprint):
+        if store.exists(row["id"], fingerprint, requalification_cycle_id):
             return "cached"
         source = input_builder(row)
-        assessment_id = store.reserve(row, fingerprint, source)
+        assessment_id = store.reserve(row, fingerprint, source, requalification_cycle_id)
         try:
             result = qualifier(source)
         except Exception as error:
@@ -28,7 +29,10 @@ def process_candidate(row, store, input_builder, qualifier=qualify_primary_v2):
         return "success" if projection["accepted"] else "failed"
 
 
-def run_primary_batch(connection, limit=100, procurement_id=None):
+def run_primary_batch(connection, limit=100, procurement_id=None,
+                      requalification_cycle_id=None, recovery_procurement_ids=None):
+    if recovery_procurement_ids is not None and requalification_cycle_id is None:
+        raise ValueError("recovery allowlist requires requalification_cycle_id")
     # Fail before reservation or inference if durable transport isn't configured.
     for key in ("GONKA_OPENAI_COMPATIBLE_ENDPOINT", "GONKA_API_KEY",
                 "PRIMARY_QUALIFICATION_RESULT_DIR"):
@@ -40,11 +44,13 @@ def run_primary_batch(connection, limit=100, procurement_id=None):
     counts = dict(success=0, failed=0, cached=0, busy=0, preparation_errors=0,
                   backend="deepseek_v2", queue_produced=0)
     errors = []
-    for row in candidates(connection, procurement_id):
+    for row in candidates(connection, procurement_id, recovery_procurement_ids):
         if counts["success"] + counts["failed"] + counts["preparation_errors"] >= limit:
             break
         try:
-            outcome = process_candidate(row, store, lambda r: build_input(connection, r))
+            outcome = process_candidate(
+                row, store, lambda r: build_input(connection, r),
+                requalification_cycle_id=requalification_cycle_id)
             counts[outcome] += 1
         except Exception as error:
             connection.rollback()

@@ -6,8 +6,20 @@ from src.services.commercial_routing_v3.source_contour import resolve_source_con
 from src.services.commercial_routing_v3.submission_window import actionable_submission_sql
 
 
-def candidates(conn, procurement_id=None):
-    # Persisted pre-admission only; no category opportunities or document links.
+def candidates(conn, procurement_id=None, recovery_procurement_ids=None):
+    # Persisted pre-admission only; recovery bypasses only OPEN/deadline filters
+    # and is bounded to the caller's exact reviewed manifest allowlist.
+    recovery_ids = None
+    if recovery_procurement_ids is not None:
+        recovery_ids = sorted({int(value) for value in recovery_procurement_ids})
+        if not recovery_ids or procurement_id is not None:
+            raise ValueError("recovery requires a non-empty ID allowlist and no single procurement_id")
+    stage_filter = (
+        "AND p.id = ANY(%s::bigint[])" if recovery_ids is not None else
+        "AND p.crm_stage='torgi' AND " + actionable_submission_sql(alias=chr(112)) +
+        " AND (%s::bigint IS NULL OR p.id=%s)"
+    )
+    params = (recovery_ids,) if recovery_ids is not None else (procurement_id, procurement_id)
     with conn.cursor() as cur:
         cur.execute(f"""
             SELECT p.* FROM crm_procurements p
@@ -15,12 +27,10 @@ def candidates(conn, procurement_id=None):
             WHERE a.admission_state='ELIGIBLE'
               AND a.admission_policy_version='BUSINESS_RESEARCH_ADMISSION_V2'
               AND p.source_table IN ('reestr_contract_44_fz', 'reestr_contract_223_fz')
-              AND p.crm_stage='torgi'
-              AND {actionable_submission_sql(alias=chr(112))}
               AND NOT coalesce(p.manual_override, FALSE)
-              AND (%s::bigint IS NULL OR p.id=%s)
+              {stage_filter}
             ORDER BY p.id
-        """, (procurement_id, procurement_id))
+        """, params)
         names = [c[0] for c in cur.description]
         return [dict(zip(names, r)) if not isinstance(r, dict) else dict(r) for r in cur.fetchall()]
 
