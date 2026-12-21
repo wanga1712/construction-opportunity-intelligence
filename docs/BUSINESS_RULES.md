@@ -13,4 +13,4 @@ This is a navigation and status index, not a replacement contract. Status labels
 | Document confirmation, normalization and commercial projection | Pipeline code and historical WIP evidence | Distinct stages; canonical owners and completeness remain to be verified |
 | Commercial lifecycle, execution period, commission buffer, aging and user availability | Historical WIP and lifecycle services | Kiosk must not independently infer lifecycle; 223-FZ comparable GOLD/SILVER median execution-period mechanism is an approved requirement with implementation unverified; awarded WOOD is not an exclusion from authorized requalification |
 
-No new business rule is created here. Historical outcomes in REFACTORING_PLAN.md are evidence, not current authorization. Resolve missing canonical contract references in a dedicated governance follow-up before relying on them for implementation.
+No new business rule is created here. Historical outcomes in REFACTORING_PLAN.md are evidence, not current authorization. Check the relevant existing contract directly before work on its component; keep unverified statuses until that component is examined in its authorized WIP.

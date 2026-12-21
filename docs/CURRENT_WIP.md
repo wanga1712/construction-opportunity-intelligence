@@ -2,9 +2,9 @@
 
 ## WIP-GOVERNANCE-02 — instruction consolidation
 
-Status: IN PROGRESS; kiosk work remains stopped. Scope is governance/documentation and approved local Codex instruction maintenance. No application, commercial logic, database, queue, service or monitoring changes are authorized.
+Status: CLOSED; governance documentation was validated and published. Remaining implementation gaps are recorded as UNVERIFIED in BUSINESS_RULES.md and PIPELINE_CONTRACT.md and must be investigated only within their respective authorized production WIPs. No application, commercial logic, database, queue, service or monitoring changes were authorized by this WIP.
 
-Acceptance gates include instruction hierarchy, operating/architecture/business/pipeline references, dated project state, preservation of kiosk status, targeted documentation validation, explicit governance-only staging, commit and remote SHA verification. A blocked gate must be reported accurately; it does not authorize unrelated work.
+Published governance commit: 3f9390e618aca7a2c048d7f53349bbb2f9cb8ecb; full remote SHA was verified. Link existence, UTF-8, staged scope and diff whitespace were checked. Production-installed kiosk SHA remains unverified pending an explicitly authorized kiosk WIP.
 
 ## Stopped work: WIP-9.3.2-KIOSK
 

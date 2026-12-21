@@ -29,4 +29,4 @@ Development: /opt/construction-opportunity-intelligence on S13. Production CRM: 
 - Commercial requalification has not started.
 - Historical WIP record corrects an earlier residual arithmetic claim; missing history is UNKNOWN, not zero.
 
-Last verified source revision and production deployment are not established by this snapshot; leave them UNVERIFIED until checked against deployment evidence. Current authorized work is WIP-GOVERNANCE-02. Stopped work is WIP-9.3.2-KIOSK.
+Last reported kiosk deployment revision: e3e0144d71b2d13581920f4ca7b95b642d865598. Governance commit: 3f9390e618aca7a2c048d7f53349bbb2f9cb8ecb. The actual installed production SHA requires a separate check when kiosk work is explicitly resumed; it is not established by these reports. Current authorized work is WIP-GOVERNANCE-02. Stopped work is WIP-9.3.2-KIOSK.
