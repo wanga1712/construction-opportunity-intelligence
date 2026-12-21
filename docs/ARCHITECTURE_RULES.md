@@ -1,44 +1,31 @@
-# Architecture rules — CRM Streamlit
+# Architecture rules — construction-opportunity-intelligence
 
-## Limits
+## Authority and change scope
 
-- Module ≤ **300** lines (hard target).
-- Class ≤ **300** lines.
-- Prompt legacy note (`PROMPT_streamlit_companies_new_project.md`): module ≤500 — prefer the stricter 300 limit.
+This file records technical boundaries. Approved business meaning belongs to the existing contracts indexed by `BUSINESS_RULES.md`; pipeline handoffs belong to `PIPELINE_CONTRACT.md`. Existing code is evidence of implementation, not proof that a business requirement is satisfied. Do not introduce a second owner when ownership is unclear: record the ambiguity and verify it in the relevant WIP.
 
-## Layers
+## Environments
 
-| Layer | Path | Allowed | Forbidden |
-|-------|------|---------|-----------|
-| UI | `src/ui/` | Streamlit widgets, layout, formatting for display | SQL, raw DB drivers |
-| Services | `src/services/` | Domain logic, SQL, HTTP/AI clients | `import streamlit`, `st.*` |
-| Constants | `src/constants/` | Static tables, segments, scoring data | Business workflows |
+- Development source edits: `/opt/construction-opportunity-intelligence` on S13.
+- Production CRM runtime: `/opt/CRM_Streamlit` on S13.
+- Staging checkouts are isolated validation targets, not development authorities.
+- Windows is a connection client. Production synchronization/restart is not a routine development step; deployment requires explicit scope and gates in the active WIP.
 
-## Single owners
+## Layer boundaries
 
-| Concern | Owner module |
-|---------|----------------|
-| Awarded / sales-window / days-left / ISO dates | `src/services/object_lifecycle.py` |
-| Registry table queries | `src/services/tender_registry_query.py` |
-| Session DB helpers (parking, ObjectsService) | `src/ui/session_deps.py` |
-| Coordinates / mercator | `src/services/geo_coords.py` |
-| Ollama / AI HTTP | `src/services/ai_client.py` |
-| Hydro scoring (CRM objects) | `src/services/waterproofing_scoring.py` |
-| NSPD hydro classify | `src/services/map_hydro_classify.py` (or `map_export` until split) |
+- UI modules render and collect user input; avoid direct persistence/driver work where a service boundary exists.
+- Services own integrations, persistence and domain operations within their declared component boundary.
+- Shared contracts and state transitions must have an identified owner; do not infer lifecycle or commercial availability in presentation/monitoring code.
+- Preserve provenance and historical evidence for document facts and medal lineage.
 
-## Deploy sync (after each wave)
+## Verified legacy ownership notes
 
-1. Change code in local `CRM_Streamlit`.
-2. Sync to `<S13_SSH_USER>@S13:/opt/CRM_Streamlit`.
-3. `sudo systemctl restart crm-streamlit`.
-4. Smoke: HTTP 200 on `:8504` + checklist below.
+The following mappings are inherited from the earlier CRM Streamlit architecture note and require re-verification before changes in the monorepo: `object_lifecycle.py` (awarded/sales-window/date helpers), `tender_registry_query.py` (registry queries), `src/ui/session_deps.py` (session DB helpers), `geo_coords.py`, `ai_client.py`, `waterproofing_scoring.py`, and `map_hydro_classify.py` / `map_export`. They are not asserted as owners of the wider V3 commercial and document pipeline.
 
-## Smoke checklist
+## Module size
 
-- [ ] Objects list loads; filters work
-- [ ] Object card → full detail opens
-- [ ] Detail: matches / docs / AI tabs render
-- [ ] Waterproofing: UK tab, objects tab, map tab
-- [ ] Map page: layers + markers
-- [ ] «Взять в работу» updates lead state
-- [ ] No Streamlit import in new/touched services
+Prefer cohesive modules. Line counts are review signals, not hard architectural limits. Decompose only when ownership and behavior can remain clear and the active WIP includes the work.
+
+## Production safety
+
+No universal "sync after each wave" or automatic restart rule applies. A deployment WIP must identify target, artifact/revision, backup or rollback, service scope, validation and acceptance. Keep production, database, queues, workers and scheduled monitoring unchanged outside that authorization.

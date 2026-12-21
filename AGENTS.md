@@ -1,25 +1,36 @@
-# Правило рефакторинга
+# Construction Opportunity Intelligence — Agent Rules
 
-Перед изменением архитектуры прочитай `docs/REFACTORING_PLAN.md`. Работай только над текущим этапом, после каждого изменения запускай относящиеся к нему проверки и сразу обновляй в плане статусы, результаты и отклонения. Не начинай следующий этап без явного запроса пользователя. Для рабочих Python-модулей: до 300 строк — желательно; 300–450 допустимо при цельности; свыше 450 требуется записанное объяснение или декомпозиция.
+## Scope and authority
+- Work only on the task the user authorized. Do not resume stopped work without explicit authorization.
+- Before implementation, read `docs/CURRENT_WIP.md` and task-required documents. Do not start another WIP without user authorization.
+- Read `docs/PROJECT_OPERATING_RULES.md` before infrastructure operations and use only its approved access routes.
+- If authorities conflict, preserve evidence and resolve the conflict before dependent changes; do not guess.
 
-# Инфраструктура и доступ
+## Canonical sources
+- `docs/PROJECT_OPERATING_RULES.md`: infrastructure, identities, access and source-control authority.
+- `docs/ARCHITECTURE_RULES.md`: technical boundaries and component ownership.
+- Existing approved business contracts: business semantics. `docs/BUSINESS_RULES.md` is an index, not a replacement authority.
+- `docs/PIPELINE_CONTRACT.md`: stage contracts and ownership, where established.
+- `docs/PROJECT_STATE.md`: dated verified implementation facts and gaps.
+- `docs/CURRENT_WIP.md`: active task and acceptance authority.
+- `docs/REFACTORING_PLAN.md`: historical implementation record and backlog navigation; historical CURRENT headings do not authorize work.
+- Archived records are evidence, not automatically active instructions.
 
-Единственный источник истины для хостов, операторов, SSH identities, DB roles,
-service identities и порядка доступа — `docs/PROJECT_OPERATING_RULES.md`.
-Перед любой инфраструктурной операцией прочитай его полностью. Не угадывай
-пользователей, роли, хосты, владельцев, ключи или credentials. Если authority
-не найдена после предписанной проверки, остановись с
-`IDENTITY_AUTHORITY_MISSING`.
+## Development and implementation
+- Use the development checkout defined in the current operating rules. Windows is a connection client; production and staging are separate runtimes.
+- Do not edit production source unless explicitly authorized by the active WIP. Preserve unrelated and stopped changes.
+- Inspect existing code and contracts before architecture changes. Reuse canonical services and read models; do not add parallel business logic or invent schema, states or transitions.
+- Distinguish approved requirements from verified implementation. Record gaps rather than asserting unverified behavior.
+- Follow component boundaries in `docs/ARCHITECTURE_RULES.md`. Prefer cohesive modules; size guidance is advisory unless a task-specific constraint says otherwise.
 
-# Mandatory S13 development workflow (WIP-GIT-01)
+## Production and data safety
+- Production changes require explicit authorization in the active WIP and approved access route. Access availability alone is not authorization.
+- Do not change business data, queues, workers, lifecycle, medals, processing results or commercial rules unless explicitly in scope.
+- Preserve data and prepare rollback for authorized production changes.
 
-- All construction-opportunity-intelligence development and source edits run on S13 under Linux.
-- Windows is exclusively a connection client. Creating project checkouts, worktrees or working copies on Windows is prohibited. Existing Windows copies are recovery archives only.
-- Canonical development checkout: `/opt/construction-opportunity-intelligence`.
-- Production `/opt/CRM_Streamlit` and isolated staging `/opt/CRM_Streamlit_wip34_s2` are separate from development.
-- Canonical GitHub: `https://github.com/wanga1712/construction-opportunity-intelligence.git`.
-- Use the repository-specific S13 GitHub Deploy Key documented in `docs/PROJECT_OPERATING_RULES.md`; it must be restricted to the canonical repository and never copied off S13.
-- A completed publication requires a push from S13 and full remote branch SHA verification with `git ls-remote` against the local SHA.
-- If GitHub has not yet authorized the Deploy Key, keep commits local, maintain a verified Git bundle, and record `PUBLICATION_STATUS=PENDING_AUTHORIZATION`; do not use temporary OAuth tokens as permanent auth.
-- Never silently switch repository or working directory: announce the target path, branch and reason before switching.
-- If write access is unavailable, report publication as pending; do not publish to another repository.
+## Execution, validation and publication
+- Complete independent authorized work when one operation is blocked; record exact blockers and do not repeat unchanged diagnostics.
+- Run validations required by the active WIP. Do not substitute documentation for requested implementation.
+- Commit only explicitly scoped files, inspect staged diff, and publish only through the approved repository route. Verify full local and remote SHA. Deployment and production acceptance are separate gates.
+- Maintain `docs/CURRENT_WIP.md` with factual progress and unmet gates. Report implementation, validation, publication and deployment separately.
+- Obey STOP immediately. Finish at the agreed acceptance point and do not initiate another WIP.

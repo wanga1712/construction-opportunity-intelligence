@@ -63,6 +63,8 @@ S13 `/opt/CRM_Streamlit` той же Git history или напрямую merge/p
 GitHub `main`: histories фактически не связаны. Сначала работать через
 monorepo checkout и явно сопоставлять нужный subtree.
 
+> **HISTORICAL / SUPERSEDED (WIP-GIT-01):** The following Windows checkout, remote layout, and explicit Windows SSH form describe an earlier workflow. Windows is now a connection client; development edits belong in the canonical S13 checkout above. Retained below as historical evidence only. They do not authorize creating or using a Windows development checkout.
+
 Локальный monorepo checkout на текущей Windows-машине:
 `<HOME>\Projects\canonical_repo`. Remote `github` указывает на
 canonical GitHub URL; existing remote `origin` указывает на S13 monorepo.
