@@ -1,5 +1,9 @@
 # Current WIP authority
 
+## WIP-GOVERNANCE-04 — Unified infrastructure documentation
+
+Status: IN_PROGRESS, authorized by the user on 2026-12-21. Scope: documentation for Windows, S7 and S13, including machine/project/database/service registries, topology/data flow, and module navigation. This WIP is documentation-only; application code, production state, databases, services, SSH configuration and credentials are not to be changed. Record coverage and unresolved sources before acceptance.
+
 ## WIP-GOVERNANCE-02 — instruction consolidation
 
 Status: CLOSED; governance documentation was validated and published. Remaining implementation gaps are recorded as UNVERIFIED in BUSINESS_RULES.md and PIPELINE_CONTRACT.md and must be investigated only within their respective authorized production WIPs. No application, commercial logic, database, queue, service or monitoring changes were authorized by this WIP.

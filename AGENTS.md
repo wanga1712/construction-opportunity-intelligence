@@ -34,3 +34,9 @@
 - Commit only explicitly scoped files, inspect staged diff, and publish only through the approved repository route. Verify full local and remote SHA. Deployment and production acceptance are separate gates.
 - Maintain `docs/CURRENT_WIP.md` with factual progress and unmet gates. Report implementation, validation, publication and deployment separately.
 - Obey STOP immediately. Finish at the agreed acceptance point and do not initiate another WIP.
+
+## Documentation-first navigation
+- `docs/DATABASE_CONTRACT.md` and the machine `DATABASE_REGISTRY.md` are the primary navigation sources for DB structure; `docs/MODULE_REGISTRY.md` for source modules; machine `SERVICE_REGISTRY.md` for services; `docs/DATA_FLOW.md` for component interactions.
+- A WIP investigates only directly affected modules and tables. Do not repeat full audits without a specific documented reason.
+- Use targeted queries for current quantitative values. Update affected documentation in the same WIP when source, database structure, services or architecture change.
+- Use registries as indexes; do not load all infrastructure documentation into context at once.
