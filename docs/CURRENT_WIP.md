@@ -1,5 +1,24 @@
 # Current WIP authority
 
+## WIP-9.4 - Controlled Pipeline Restart / Preparation
+
+Status: IN_PROGRESS. No production writes, queue/worker changes, paid Gonka calls or service operations have occurred. Kiosk work remains paused and untouched by this WIP.
+
+### Verified progress - 2026-12-21
+- Fresh direct read-only CRM and document DB manifest at `/home/sergey/wip94_recovery_manifest_20261221T1738MSK.jsonl` on S13, mode 0600, SHA-256 `831e8ee96c3f8586e668201a41c1932d36a18cb8fee98ab2d09d6e14535ca148`. It has 2,857 unique IDs: 2,478 current opportunity IDs, 387 accepted PRIMARY IDs, intersection 8. The historical 2,196 mismatch is recorded separately and no longer blocks the manifest.
+- Initial date-supported classification: 1,205 REQUALIFY, 253 REUSE_PRIMARY, 1,018 EXCLUDED by a recorded expired deadline, 381 REVIEW_REQUIRED. These are preparation dispositions, not dispatch approval; unknown evidence is not excluded.
+- PRIMARY cycle ID and exact recovery allowlist were published as `0b631c1c2fcf6cacc5e24d517c24c5eec8325048`; 16/16 focused unittest cases passed.
+- AWARDED object-project timing preserving a known current execution window was published as `0082fbdc20750fbe068ba59b0b9a3b78eacca103`. Two direct checks and py_compile passed; full pytest is unavailable in accessible environments.
+- In the manifest union, 1,637 IDs have completed file records, 1,783 have at least one completed parser result file ID, 1,070 have complete normalization coverage, and 55 have an active confirmed commercial category row. `post_parse_category_jobs` has no records, so category-search completion remains UNKNOWN.
+
+### Remaining gates
+- Verify date-supported commercial disposition and object/project scope for recovery candidates, and resolve the 381 review cases.
+- Reconcile file/result validity, category-search terminal contract, normalization and CRM projection by ID; prepare first-unfinished-stage dry-run.
+- Complete isolated end-to-end staging validation and a reversible switch/rollback plan. No production reset or paid inference until user acceptance.
+
+See `docs/WIP_9_4_CONTROLLED_RESTART_PLAN.md`. WIP-9.4 remains IN_PROGRESS.
+
+
 ## WIP-GOVERNANCE-04 — Unified infrastructure documentation
 
 Status: IN_PROGRESS, authorized by the user on 2026-12-21. Scope: documentation for Windows, S7 and S13, including machine/project/database/service registries, topology/data flow, and module navigation. This WIP is documentation-only; application code, production state, databases, services, SSH configuration and credentials are not to be changed. Record coverage and unresolved sources before acceptance.
@@ -27,3 +46,9 @@ Status: PAUSED_BY_USER / PARTIAL / NOT_ACCEPTED. Do not resume absent separate e
 9. Verify user-facing results.
 
 Each stage requires its own authorized WIP and quantitative acceptance.
+
+### WIP-9.4 checkpoint ? 2026-12-21
+- Fresh private ID-level manifest generated from direct read-only CRM/document DB at 17:38 MSK: `/home/sergey/wip94_recovery_manifest_20261221T1738MSK.jsonl`; 2,857 IDs; SHA-256 `831e8ee96c3f8586e668201a41c1932d36a18cb8fee98ab2d09d6e14535ca148`. Counts: 2,478 current opportunity IDs, 387 accepted PRIMARY, intersection 8. Old 2,196 cohort discrepancy remains separate and does not block this manifest.
+- Date-supported initial dispositions: 1,205 REQUALIFY; 253 REUSE_PRIMARY; 1,018 EXCLUDED by recorded past deadline; 381 REVIEW_REQUIRED. The manifest preserves unknowns and evidence; it does not authorize dispatch.
+- Scoped PRIMARY cycle/allowlist implementation was published separately: `0b631c1c2fcf6cacc5e24d517c24c5eec8325048`. Focused unittest passed 16/16 in the existing staging venv. No Gonka call or production change occurred.
+- Remaining evidence and test gates are recorded in `docs/WIP_9_4_CONTROLLED_RESTART_PLAN.md`. WIP-9.4 remains IN_PROGRESS. Kiosk remains paused.
