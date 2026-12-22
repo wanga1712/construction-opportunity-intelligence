@@ -17,7 +17,7 @@ Snapshot basis: repository documentation available 2026-12-20; most recent suppl
 
 ## Verified locations
 
-Development: /opt/construction-opportunity-intelligence on S13. Production CRM: /opt/CRM_Streamlit. Staging includes /opt/CRM_Streamlit_wip34_s2. Document runtime: /opt/tender_documents_research. This snapshot does not claim current deployed revision or service health; no production inspection was performed as part of this governance change.
+Development: /opt/construction-opportunity-intelligence on S13. Production CRM: /opt/CRM_Streamlit. Staging is WIP-specific and must be built from the reviewed canonical revision with isolated test resources. Document runtime: /opt/tender_documents_research. This snapshot does not claim current deployed revision or service health; no production inspection was performed as part of this governance change.
 
 ## Known gaps from latest kiosk continuation record
 

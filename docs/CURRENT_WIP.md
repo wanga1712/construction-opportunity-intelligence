@@ -28,7 +28,7 @@
 Do not restore or investigate category search as a prerequisite. No producer/consumer for post_parse_category_jobs is required. Parsing completeness, normalization and CRM projection are not acceptance gates for stage 4. Stages 5 onward, mass Gonka calls, deployment, production queue/DB/service mutations and unrelated infrastructure documentation are outside scope.
 
 Acceptance requires exact stage-4 dry-run, staging DOWNLOAD_ONLY evidence, safe switch/rollback and published code; then user review of bounded production canary. WIP stays IN_PROGRESS until its own acceptance gates pass. Stop after stage-4 acceptance; stage 5 requires separate authorization.
-The existing `/opt/CRM_Streamlit_wip34_s2` tree is an older isolated CRM copy and does not contain the current document worker/runtime. Do not run it against the live document queue or treat tests against mocks as staging-runtime evidence; a compatible isolated stage-4 runtime/database target must be identified before claiming staging acceptance.
+Construct a fresh, isolated stage-4 validation environment directly from the current reviewed commit of the canonical repository. Use an explicitly separate test database/queue and storage directory, read-only source access and test credentials; verify isolation before starting the runtime. Do not search for, reuse or audit retired staging checkouts. Missing pre-existing staging is not a blocker to constructing this test target. Mocked tests are not runtime acceptance.
 
 ## Paused work
 

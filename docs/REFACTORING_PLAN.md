@@ -106,7 +106,7 @@ Acceptance not repeated; production unchanged; WIP-8.4 not started. WIP-GIT-01 c
 - All construction-opportunity-intelligence development and source edits run on S13 under Linux.
 - Windows is exclusively a connection client. Creating project checkouts, worktrees or working copies on Windows is prohibited. Existing Windows copies are recovery archives only.
 - Canonical development checkout: `/opt/construction-opportunity-intelligence`.
-- Production `/opt/CRM_Streamlit` and isolated staging `/opt/CRM_Streamlit_wip34_s2` are separate from development.
+- Production `/opt/CRM_Streamlit` is separate from development. Retired staging references belong to archived history, not active validation instructions.
 - Canonical GitHub: `https://github.com/wanga1712/construction-opportunity-intelligence.git`.
 - Every completed WIP must be committed and pushed from S13. After push, verify the full remote branch SHA with `git ls-remote` against the local SHA.
 - A local commit without a verified push is not a completed WIP.

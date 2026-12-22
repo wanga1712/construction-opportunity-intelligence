@@ -38,7 +38,7 @@ account, host, credential или key path. Запрещено пробовать
 - All construction-opportunity-intelligence development and source edits run on S13 under Linux.
 - Windows is exclusively a connection client. Creating project checkouts, worktrees or working copies on Windows is prohibited. Existing Windows copies are recovery archives only.
 - Canonical development checkout: `/opt/construction-opportunity-intelligence`.
-- Production `/opt/CRM_Streamlit` and isolated staging `/opt/CRM_Streamlit_wip34_s2` are separate from development.
+- Production `/opt/CRM_Streamlit` is separate from development. Build WIP-specific isolated validation environments from the reviewed canonical revision; do not reuse retired staging copies. Explicitly verify separate test DB, queue, storage and credentials before execution.
 - Canonical GitHub: `https://github.com/wanga1712/construction-opportunity-intelligence.git`.
 - Every completed WIP must be committed and pushed from S13. After push, verify the full remote branch SHA with `git ls-remote` against the local SHA.
 - A local commit without a verified push is not a completed WIP.
