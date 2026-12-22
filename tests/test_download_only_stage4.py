@@ -105,6 +105,30 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
             self.assertIn('link exception', args[4])
             daemon.s13_pipeline.process_task.assert_not_called()
 
+    def test_no_target_is_not_no_links_or_parse_ready(self):
+        daemon = self.make_daemon(Path("/tmp/unused"))
+        from tender_documents_research.document_processor.task_pipeline import NoTargetDocumentsError
+        daemon.pipeline.prefetch_task.side_effect = NoTargetDocumentsError("deferred")
+        daemon._process_s13v2_task(self.task())
+        daemon.s13_backend.queue.mark_download_terminal.assert_called_once_with(
+            71, "claim-71", "SKIPPED_NOT_TARGET", 0, "deferred")
+        daemon.s13_pipeline.process_task.assert_not_called()
+
+    def test_canary_allowlist_is_bound_in_claim_sql(self):
+        repository = S13V2QueueRepository({}, pipeline_generation=PIPELINE_DOWNLOAD_ONLY)
+        conn = MagicMock()
+        cursor = conn.cursor.return_value.__enter__.return_value
+        cursor.fetchall.return_value = []
+        repository._get_conn = Mock(return_value=conn)
+        with patch.dict("os.environ", {"DOWNLOAD_ONLY_PROCUREMENT_IDS": "19,20"}):
+            repository.claim_batch(1, 5)
+        sql, params = cursor.execute.call_args.args
+        self.assertIn("q.procurement_id=ANY(%s::bigint[])", sql)
+        self.assertIn([19, 20], params)
+        with patch.dict("os.environ", {"DOWNLOAD_ONLY_PROCUREMENT_IDS": ""}):
+            with self.assertRaises(RuntimeError):
+                repository.claim_batch(1, 5)
+
     def test_legacy_task_never_runs_in_stage4_mode(self):
         daemon = self.make_daemon(Path("/tmp/unused"))
         daemon._process_s13v2_task(dict(self.task(), pipeline_generation="S13_V2"))

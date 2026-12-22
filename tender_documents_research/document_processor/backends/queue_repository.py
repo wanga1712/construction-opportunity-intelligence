@@ -277,6 +277,18 @@ class S13V2QueueRepository(QueueRepository):
 
     def _claim_download_only(self, worker_id, lane_filter, lane_params):
         """Claim one isolated stage-4 task. No automatic stale takeover."""
+        # Canary can constrain every claim, not just a preflight snapshot.
+        raw_ids = os.getenv('DOWNLOAD_ONLY_PROCUREMENT_IDS')
+        if raw_ids is not None:
+            try:
+                values = raw_ids.split(',')
+                ids = [int(value.strip()) for value in values]
+                if not ids or any(i <= 0 for i in ids) or len(ids) != len(set(ids)):
+                    raise ValueError('invalid or duplicate IDs')
+            except ValueError as exc:
+                raise RuntimeError('invalid DOWNLOAD_ONLY_PROCUREMENT_IDS') from exc
+            lane_filter += ' AND q.procurement_id=ANY(%s::bigint[])'
+            lane_params = list(lane_params) + [ids]
         token = uuid.uuid4().hex
         conn = self._get_conn()
         try:
@@ -308,11 +320,33 @@ class S13V2QueueRepository(QueueRepository):
             conn.rollback()
             raise
 
+    def record_download_selection(self, task_id, claim_token, plan):
+        """Persist targeted acquisition decisions before network access."""
+        if self.pipeline_generation() != PIPELINE_DOWNLOAD_ONLY or not claim_token:
+            raise RuntimeError("DOWNLOAD_ONLY selection requires an isolated claim")
+        conn = self._get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    UPDATE document_processing_queue
+                       SET category_context=COALESCE(category_context,'{}'::jsonb) ||
+                           jsonb_build_object('download_selection', %s::jsonb)
+                     WHERE id=%s AND pipeline_generation=%s
+                       AND research_action='DOWNLOAD_ONLY' AND status='PROCESSING'
+                       AND claim_token=%s
+                """, (psycopg2.extras.Json(plan), task_id, PIPELINE_DOWNLOAD_ONLY, claim_token))
+                if cur.rowcount != 1:
+                    raise RuntimeError(f"DOWNLOAD_ONLY selection claim lost: {task_id}")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
     def mark_download_terminal(self, task_id, claim_token, status, file_count=0, error=None):
         """Persist stage-4 outcome and timing, fenced by the exact claim token."""
         if self.pipeline_generation() != PIPELINE_DOWNLOAD_ONLY or not claim_token:
             raise RuntimeError("DOWNLOAD_ONLY terminal write requires an isolated claim")
-        if status not in ("COMPLETED", "FAILED", "NO_LINKS"):
+        if status not in ("COMPLETED", "FAILED", "NO_LINKS", "SKIPPED_NOT_TARGET"):
             raise ValueError("invalid download terminal status")
         if status == "COMPLETED" and file_count <= 0:
             raise ValueError("download completion requires files")
@@ -322,6 +356,7 @@ class S13V2QueueRepository(QueueRepository):
             "documents_ready_for_parsing": status == "COMPLETED",
             "downloaded_file_count": int(file_count),
             "completion_scope": "DOWNLOAD_ONLY",
+            "download_coverage": "TARGETED_NOT_EXHAUSTIVE",
         })
         try:
             with conn.cursor() as cur:

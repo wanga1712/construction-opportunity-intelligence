@@ -29,7 +29,7 @@ from .queue_populate_coordinator import QueuePopulateCoordinator
 from .search_profile_config import load_search_profiles
 
 
-from .task_pipeline import NoDocumentLinksError, TaskPipeline
+from .task_pipeline import NoDocumentLinksError, NoTargetDocumentsError, TaskPipeline
 from .pipelines.s13_v2_pipeline import S13V2Pipeline
 from .daemon_maintenance import DaemonMaintenance
 from .task_completion import can_complete_tender_files
@@ -52,7 +52,7 @@ class DocumentProcessorDaemon:
         if self.download_only and os.getenv("PROCESSING_BACKEND", "LEGACY") not in ("S13_V2", "S13_V4"):
             raise RuntimeError("DOWNLOAD_ONLY requires PROCESSING_BACKEND=S13_V2 or S13_V4")
         if self.download_only and (int(os.getenv("DOCUMENT_MAX_LINKS", "0") or 0) != 0 or os.getenv("REPROCESS_COMPLETED") == "1"):
-            raise RuntimeError("DOWNLOAD_ONLY requires all resolved links and reuse of valid completed files")
+            raise RuntimeError("DOWNLOAD_ONLY requires the full targeted plan without a generic link cap or forced redownload")
 
         if db_configs is None:
             db_configs = {
@@ -620,7 +620,9 @@ class DocumentProcessorDaemon:
         try:
             batch = self.pipeline.prefetch_task(
                 task_id, task.get("contract_number") or "", task["source_table"],
-                procurement_id=task["procurement_id"], source_id=task.get("source_id"))
+                procurement_id=task["procurement_id"], source_id=task.get("source_id"),
+                download_plan_callback=lambda plan: self.s13_backend.queue.record_download_selection(
+                    task_id, token, plan))
             file_count = len(batch.files)
             if batch.failed_count:
                 reasons = "; ".join(
@@ -633,6 +635,8 @@ class DocumentProcessorDaemon:
                 error = "DOWNLOAD_FAILED: missing or empty returned file"
             else:
                 status = "COMPLETED"
+        except NoTargetDocumentsError as exc:
+            status, error = "SKIPPED_NOT_TARGET", str(exc)
         except NoDocumentLinksError as exc:
             status, error = "NO_LINKS", str(exc)
         except Exception as exc:

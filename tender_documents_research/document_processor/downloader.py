@@ -164,6 +164,12 @@ class Downloader:
         )
         return prioritized
 
+    def plan_target_download(self, contract_reg_number: str, table_source: str):
+        """Read-only plan using the same resolver, skip list and router as stage 4."""
+        links = self.get_links(contract_reg_number, table_source)
+        context = self._load_routing_context(contract_reg_number, table_source)
+        return self.document_router.select_target_links(links, context)
+
     def _load_routing_context(self, contract_reg_number: str, table_source: str) -> RoutingContext:
         sql = f"""
             SELECT

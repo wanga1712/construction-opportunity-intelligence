@@ -18,6 +18,10 @@ class NoDocumentLinksError(RuntimeError):
     """Raised when a queued contract has no document links in the database."""
 
 
+class NoTargetDocumentsError(RuntimeError):
+    """Links exist, but no positively selected target or bounded fallback exists."""
+
+
 class TaskPipeline:
     """
     Класс, отвечающий за полный цикл обработки одной задачи (одного контракта):
@@ -83,6 +87,7 @@ class TaskPipeline:
         table_source: str,
         procurement_id: Optional[int] = None,
         source_id: Optional[int] = None,
+        download_plan_callback=None,
     ):
         self.logger.info(f"[{task_id}] Получение ссылок для {contract_reg_number}...")
         try:
@@ -92,7 +97,14 @@ class TaskPipeline:
                 print(f"[{task_id}] Registry: {link}", flush=True)
         except Exception:
             pass
-        links = self.downloader.get_links(contract_reg_number, table_source)
+        if download_plan_callback is not None:
+            links, plan = self.downloader.plan_target_download(contract_reg_number, table_source)
+            # Persist the exact selection under the live claim BEFORE any HTTP.
+            download_plan_callback(plan)
+            if not links and plan['eligible_link_count']:
+                raise NoTargetDocumentsError('Target selection deferred: no selected document')
+        else:
+            links = self.downloader.get_links(contract_reg_number, table_source)
         if not links:
             message = f"Нет ссылок документов для {contract_reg_number} в {table_source}"
             self.logger.warning(f"[{task_id}] {message}")

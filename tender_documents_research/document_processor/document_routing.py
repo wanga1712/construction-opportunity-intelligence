@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import hashlib
+from pathlib import PurePath
 from dataclasses import dataclass
 from typing import Iterable, Any
 
@@ -32,6 +34,57 @@ _COMPUTER_PATTERNS = (
     r"ssd",
     r"\u043f\u0440\u043e\u0446\u0435\u0441\u0441\u043e\u0440",
 )
+
+
+
+# Acquisition scope, not evidence or a product-category decision. Names are
+# metadata signals only; unselected documents remain unobserved.
+TARGET_SELECTION_VERSION = "STAGE4_TARGET_DOCUMENTS_V1"
+_COST_TARGET = (
+    r"смет", r"\b(?:лср|лсс|лс|оср|сср|ссрсс|вор|вм|вмр)\b",
+    r"ведомост[ьи]\s+(?:объем|работ|материал|ресурс|потребност|дефект)",
+    r"дефектн[а-я]*\s+ведомост", r"ресурсн[а-я]*\s+ведомост",
+    r"локальн[а-я]*\s+(?:расчет|смет)", r"сводн[а-я]*\s+ведомост",
+)
+_SPEC_TARGET = (
+    r"спецификац", r"перечень\s+(?:материал|оборудован|товар|издели)",
+    r"ведомост[ьи]\s+(?:оборудован|комплект)",
+    r"номенклатур",
+)
+_TECH_TARGET = (
+    r"техническ[а-я]*\s+задани", r"\bтз\b",
+    r"задани[ея]\s+на\s+проектирован", r"исходн[а-я]*\s+данн",
+    r"описани[ея]\s+объект[а-я]*\s+закупк",
+    r"техническ[а-я]*\s+характеристик", r"требовани[ея]\s+к\s+(?:товар|оборудован|материал)",
+)
+_PROJECT_PACKAGE = (
+    r"\bпсд\b", r"проектно\s+сметн", r"проектн[а-я]*\s+документац",
+    r"рабоч[а-я]*\s+документац", r"\b(?:пд|рд)\b",
+)
+_ADMIN_ARCHIVE = (
+    r"протокол", r"извещени", r"форм[а-я]*\s+заявк",
+    r"проект\s+договор", r"проект\s+контракт",
+    r"дополнительн[а-я]*\s+соглашени", r"банковск[а-я]*\s+гаранти",
+    r"инструкци[яи]\s+участник",
+)
+
+def _target_name(raw_name: str) -> str:
+    return re.sub(r"[\W_]+", " ", (raw_name or "").lower().replace("ё", "е")).strip()
+
+def _archive_group(raw_name: str) -> tuple[str | None, bool]:
+    """Group the existing ZIP/RAR formats, including all volumes."""
+    name = PurePath((raw_name or "").replace("\\", "/")).name.lower()
+    match = re.fullmatch(r"(.+)\.part(\d+)\.rar", name)
+    if match:
+        return "rar-part:" + match[1], int(match[2]) == 1
+    match = re.fullmatch(r"(.+)\.r(\d\d)", name)
+    if match:
+        return "rar:" + match[1], int(match[2]) == 0
+    if name.endswith(".rar"):
+        return "rar:" + name[:-4], True
+    if name.endswith(".zip"):
+        return "zip:" + name[:-4], True
+    return None, False
 
 
 @dataclass(frozen=True)
@@ -92,6 +145,108 @@ class DocumentRouter:
             if dense:
                 prioritized = dense + [item for item in prioritized if item not in dense]
         return prioritized[:limit] if limit and limit > 0 else prioritized
+
+    def select_target_links(self, links: list[Any], context: RoutingContext):
+        """Return selected link tuples and an auditable pre-download plan.
+
+        Preserve all positively identified documents, not merely top N.
+        Unknown archives are deferred when explicit targets exist. If none
+        exist, a single plausible complete archive group is the only automatic
+        fallback; several ambiguous groups require review. Never fall back to
+        downloading the entire link list.
+        """
+        mode = self.detect(context).mode
+        rows = []
+        groups = {}
+        for item in self.prioritize_links(links, context):
+            raw_name = str(item[1] or "")
+            name = _target_name(raw_name)
+            group, entry = _archive_group(raw_name)
+            cost = self._has_any(name, _COST_TARGET)
+            spec = self._has_any(name, _SPEC_TARGET)
+            tech = self._has_any(name, _TECH_TARGET)
+            package = bool(group and self._has_any(name, _PROJECT_PACKAGE))
+            admin = bool(group and self._has_any(name, _ADMIN_ARCHIVE))
+            direct = mode == "computer_tz"
+            target = (spec or tech or (cost and not direct))
+            if mode == "construction_docs":
+                target = cost or spec
+            reason = ("ESTIMATE_OR_QUANTITY" if cost and not direct else
+                      "SPECIFICATION" if spec else "TECHNICAL_REQUIREMENT" if tech else None)
+            row = dict(link=item, group=group, entry=entry, target=target,
+                       tech=tech, package=package, admin=admin,
+                       reason=reason if target else None)
+            rows.append(row)
+            if group:
+                groups.setdefault(group, []).append(row)
+
+        # Construction technical assignments are useful if no named estimate,
+        # quantity statement or specification is available.
+        if mode == "construction_docs" and not any(r["target"] for r in rows):
+            for r in rows:
+                if r["tech"]:
+                    r.update(target=True, reason="TECHNICAL_FALLBACK")
+
+        selected_groups = set()
+        incomplete_groups = set()
+        for group, members in groups.items():
+            if not any(r["entry"] for r in members):
+                incomplete_groups.add(group)
+                continue
+            if any(r["target"] for r in members):
+                selected_groups.add(group)
+
+        explicit = any(r["target"] and not r["group"] for r in rows) or bool(selected_groups)
+        if not explicit:
+            named = {g for g, members in groups.items()
+                     if g not in incomplete_groups and any(r["package"] for r in members)
+                     and not any(r["admin"] for r in members)}
+            if named:
+                selected_groups.update(named)
+            else:
+                ambiguous = {g for g, members in groups.items()
+                             if g not in incomplete_groups and not any(r["admin"] for r in members)}
+                if len(ambiguous) == 1:
+                    selected_groups.update(ambiguous)
+
+        selected, decisions = [], []
+        for r in rows:
+            item, group = r["link"], r["group"]
+            if group in selected_groups:
+                take = True
+                reason = r["reason"] or (
+                    "TARGET_ARCHIVE_VOLUME" if any(x["target"] for x in groups[group])
+                    else "PROJECT_PACKAGE_FALLBACK" if any(x["package"] for x in groups[group])
+                    else "SINGLE_AMBIGUOUS_ARCHIVE_FALLBACK")
+            elif group:
+                take = False
+                reason = ("ARCHIVE_ENTRY_MISSING" if group in incomplete_groups else
+                          "ADMINISTRATIVE_ARCHIVE" if r["admin"] else "ARCHIVE_DEFERRED")
+            else:
+                take = r["target"]
+                reason = r["reason"] if take else "NO_TARGET_NAME_SIGNAL"
+            if take:
+                selected.append(item)
+            decisions.append({
+                "source_document_id": item[2] if len(item) > 2 else None,
+                "physical_download_key": item[3] if len(item) > 3 else None,
+                "url_sha256": hashlib.sha256(str(item[0]).encode("utf-8")).hexdigest(),
+                "file_name": item[1],
+                "decision": "SELECTED" if take else "DEFERRED",
+                "reason": reason,
+            })
+        return selected, {
+            "policy_version": TARGET_SELECTION_VERSION,
+            "routing_mode": mode,
+            "eligible_link_count": len(links),
+            "selected_link_count": len(selected),
+            "deferred_link_count": len(links) - len(selected),
+            "selection_scope": "TARGETED_NOT_EXHAUSTIVE",
+            "review_required": not selected and bool(links) or any(
+                d["reason"] in ("ARCHIVE_ENTRY_MISSING", "ARCHIVE_DEFERRED")
+                for d in decisions),
+            "decisions": decisions,
+        }
 
     def _score_name(self, mode: str, raw_name: str) -> int:
         name = (raw_name or "").lower()
