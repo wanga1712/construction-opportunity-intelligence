@@ -1,8 +1,30 @@
 # Current WIP authority
 
-## WIP-9.4 - Controlled Pipeline Restart / Preparation
+## WIP-9.4.1 — Download Recovery
 
-Status: IN_PROGRESS. No production writes, queue/worker changes, paid Gonka calls or service operations have occurred. Kiosk work remains paused and untouched by this WIP.
+Status: IN_PROGRESS; sole active WIP as of 2026-12-22. Scope is download recovery only: determine exact REUSE_PRIMARY IDs requiring documents, enqueue them after accepted PRIMARY without a category prerequisite, implement DOWNLOAD_ONLY on the existing downloader, and validate staging/canary/rollback. Parsing, category search, normalization, CRM projection and mass Gonka reassessment are outside scope. Do not start production canary before the prepared plan is reviewed.
+
+Use the existing private manifest /home/sergey/wip94_recovery_manifest_20261221T1738MSK.jsonl on S13; do not regenerate it. Preserve all prior documents, parse results and queue history. No queue mass reset, deletion, service restart or production write is authorized by this WIP.
+
+### WIP-9.4.1 acceptance gates
+- Publish the exact set/count from the 253 REUSE_PRIMARY IDs that need document downloads, using existing manifest evidence.
+- Decouple download queue eligibility from category opportunity presence while requiring accepted PRIMARY and the scoped recovery manifest.
+- Implement and test DOWNLOAD_ONLY using the existing downloader; prove no parser/category/normalization/projection path runs.
+- Prepare safe old-queue handling that preserves task and document history; validate in isolated staging and provide bounded production canary and rollback steps.
+- Publish only reviewed WIP-9.4.1 changes and record full local/remote SHA.
+
+## WIP-9.4 — Controlled Pipeline Restart / Preparation
+
+Status: PAUSED / PARTIAL. The 2026-12-21 manifest and the published code components remain as evidence. Do not resume its broader pipeline scope under this WIP.
+
+## WIP-GOVERNANCE-04 — Unified Infrastructure Documentation
+
+Status: PAUSED. Preserve its existing documents and checkpoint; do not continue its broader audit under this WIP.
+
+
+## Historical checkpoint — WIP-9.4 - Controlled Pipeline Restart / Preparation
+
+Superseded status: PAUSED / PARTIAL. No production writes, queue/worker changes, paid Gonka calls or service operations have occurred. Kiosk work remains paused and untouched by this WIP.
 
 ### Verified progress - 2026-12-21
 - Fresh direct read-only CRM and document DB manifest at `/home/sergey/wip94_recovery_manifest_20261221T1738MSK.jsonl` on S13, mode 0600, SHA-256 `831e8ee96c3f8586e668201a41c1932d36a18cb8fee98ab2d09d6e14535ca148`. It has 2,857 unique IDs: 2,478 current opportunity IDs, 387 accepted PRIMARY IDs, intersection 8. The historical 2,196 mismatch is recorded separately and no longer blocks the manifest.
@@ -19,9 +41,9 @@ Status: IN_PROGRESS. No production writes, queue/worker changes, paid Gonka call
 See `docs/WIP_9_4_CONTROLLED_RESTART_PLAN.md`. WIP-9.4 remains IN_PROGRESS.
 
 
-## WIP-GOVERNANCE-04 — Unified infrastructure documentation
+## Historical checkpoint — WIP-GOVERNANCE-04 — Unified infrastructure documentation
 
-Status: IN_PROGRESS, authorized by the user on 2026-12-21. Scope: documentation for Windows, S7 and S13, including machine/project/database/service registries, topology/data flow, and module navigation. This WIP is documentation-only; application code, production state, databases, services, SSH configuration and credentials are not to be changed. Record coverage and unresolved sources before acceptance.
+Superseded status: PAUSED, authorized by the user on 2026-12-21. Scope: documentation for Windows, S7 and S13, including machine/project/database/service registries, topology/data flow, and module navigation. This WIP is documentation-only; application code, production state, databases, services, SSH configuration and credentials are not to be changed. Record coverage and unresolved sources before acceptance.
 
 ## WIP-GOVERNANCE-02 — instruction consolidation
 
