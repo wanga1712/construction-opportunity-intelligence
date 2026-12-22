@@ -1,5 +1,7 @@
 # WIP-9.4 — Controlled Restart Preparation Plan
 
+> **PAUSED / PARTIAL — scope superseded 2026-12-21/22.** The following is a historical preparation record, not current execution authority. The sole active WIP is [WIP-9.4.1](CURRENT_WIP.md), limited to stage 4 download. Mandatory category search has been removed from the target [pipeline contract](PIPELINE_CONTRACT.md). Missing post_parse_category_jobs, full parse/category completion, normalization, CRM projection and whole-pipeline E2E are NOT stage-4 blockers. Preserve the manifest and published code; do not execute this old plan.
+
 Status: DRAFT / NOT EXECUTABLE. No production service, queue, assessment, or database was changed. Basis: authorized WIP-9.4 and targeted direct read-only CRM/document DB queries on S13, 2026-12-21 MSK. No Monitoring API was used. This is a preparation record, not an authorization to mutate production.
 
 ## Primary requalification

@@ -1,21 +1,26 @@
-# Analytical pipeline contract — evidence-indexed draft
+# Analytical pipeline contract — target direction and implementation evidence
 
-This evidence-indexed contract describes the analytical stages and their boundaries without inventing transitions. Category search is not a mandatory prerequisite for document download or other stages. Historical category data and results remain preserved; this WIP does not restore post_parse_category_jobs. For each remaining stage, owner, input/output, queue, completion evidence, failure handling and transition predicate must be established from code/runtime before operational use.
+User-directed correction, 2026-12-21/22. The target pipeline is procurement-level: Gonka PRIMARY assigns the procurement medal. Predefined product-category search is not a mandatory independent stage or a prerequisite for download, parsing or subsequent analytical processing. Historical category opportunities, matches and medal lineage remain preserved; their presence is not proof of completion of the new pipeline. This supersedes the mandatory category-search dependency in earlier V3 workflow descriptions, not historical facts or unrelated business contracts.
 
-| # | Stage | Current contract boundary | Evidence/status |
-|---:|---|---|---|
-| 1 | S7 → S13 | Source/history transfer; S7 is source authority, S13 analytical runtime | Ownership stated in operating rules; detailed handoff UNVERIFIED |
-| 2 | Business admission | Determine eligible procurement/business scope | Rules require canonical admission contract; exact owner/status UNVERIFIED |
-| 3 | Gonka PRIMARY | Primary qualification assessment | Runtime configuration documented; handoff and completion evidence UNVERIFIED |
-| 4 | Document download | Acquire procurement documents after accepted PRIMARY and applicable recovery/admission checks; category search is not a prerequisite | Existing downloader and document workers; exact queue contract UNVERIFIED |
-| 5 | Parsing | Extract document facts and preserve evidence | Existing document runtime; status contract UNVERIFIED |
-| 6 | Category search and assignment | Optional downstream enrichment; not required to authorize download | Historical category data is preserved; no post_parse_category_jobs recovery is part of the target architecture |
-| 7 | Normalization | Normalize extracted/assigned facts | Existing pipeline stage; owner and completion contract UNVERIFIED |
-| 8 | CRM commercial projection | Project accepted facts into CRM commercial read model | Existing projection mechanisms; canonical completion evidence UNVERIFIED |
+| Legacy stage ID | Target boundary | Implementation / acceptance status |
+|---:|---|---|
+| 1 | S7 → S13 source/history transfer | Existing source authority; exact runtime handoff not fully verified |
+| 2 | Business admission | Commercial eligibility, not mandatory category presence; existing canonical authority |
+| 3 | Gonka PRIMARY, procurement-level qualification and medal | Append-only accepted result; requalification recovery components PARTIAL |
+| 4 | Document download | Current recovery scope, WIP-9.4.1; reuse existing downloader; isolate from parsing/matching |
+| 5 | Parsing and extraction of document content | Deferred, separately authorized after stage 4 acceptance; no mandatory category matching |
+| 6 | Historical category search and assignment | REMOVED as mandatory target stage; do not restore or dispatch post_parse_category_jobs for this recovery |
+| 7 | Structuring and normalization of extracted facts | Deferred; precise contracts to be established in its own WIP |
+| 8 | Commercial object/card projection | Deferred; precise contracts to be established in its own WIP |
 
-The technical pipeline is distinct from commercial lifecycle, medal lineage and user-facing availability. Kiosk display/monitoring is observational and must not become an independent business-state authority. Known WIP-9.3.2 monitoring and accounting gaps remain in CURRENT_WIP.md and PROJECT_STATE.md. No workers, queues, databases, schedules or transitions are changed by this document.
+There are seven target processing boundaries, retaining legacy identifiers here solely for continuity with existing logs and kiosk references. No kiosk renumbering or UI change is authorized by this correction.
 
+## Stage 4 contract requirements (approved direction; implementation pending)
 
-## WIP-9.4.1 scope ruling — 2026-12-22
+- Input: canonical CRM procurement ID, accepted applicable PRIMARY result, commercial eligibility and canonical document links. Do not require category_code, current category opportunity or a category job.
+- Output: verified downloaded artifact and durable file identity/metadata, or explicit no-links/failure/hold disposition. Reuse valid existing artifacts; retain evidence for intentional file retirement. Do not conflate stage-4 completion with full research completion.
+- Execution: existing downloader and persistence, with isolated DOWNLOAD_ONLY boundary, bounded claims and safe retries. The published legacy document worker combines download, parse and match; this is a known implementation gap, not permission to run all stages.
+- Acceptance: exact ID-level dry-run, staging evidence that download works without invoking stages 5 onward, idempotency, preserved history and prepared rollback. Production requires separate approval.
+- Other stage owners, exact state names, transition predicates and schema changes must be verified in their own WIPs. Do not invent runtime state values in this document.
 
-Document download is independently eligible after accepted PRIMARY subject to the applicable commercial/admission checks and the exact recovery allowlist. Category search is not a prerequisite. Existing category facts and historical results remain stored; no category job producer/queue is to be restored in this WIP. DOWNLOAD_ONLY ends after the existing downloader has persisted its outcome and does not invoke parsing, category search, normalization or CRM projection.
+The technical pipeline is distinct from commercial lifecycle, medal lineage and user-facing availability. Kiosk monitoring is observational, not business authority. Existing approved commercial timing and lifecycle rules remain applicable. This document changes target scope only; it does not deploy code, mutate databases, queues or services, or establish implementation success.
