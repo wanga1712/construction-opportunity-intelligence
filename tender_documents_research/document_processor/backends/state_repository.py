@@ -27,7 +27,7 @@ class ProcessingStateRepository(ABC):
     @abstractmethod
     def finalize_download_status(self, procurement_id, table_source, file_name, url_hash, success, error_message=None, local_path=None): ...
 
-    def record_download_attempt(self, queue_id, procurement_id, source_url, url_hash, attempt_number, result, error_class=None, http_status=None, bytes_received=None, duration_ms=None):
+    def record_download_attempt(self, queue_id, procurement_id, source_url, url_hash, attempt_number, result, error_class=None, http_status=None, bytes_received=None, duration_ms=None, started_at=None, finished_at=None):
         return None
 
     @abstractmethod
@@ -162,7 +162,7 @@ class S13V2StateRepository(ProcessingStateRepository):
                 # Update existing row
                 cur.execute(
                     """UPDATE document_files SET
-                         queue_id=%s,
+                         queue_id=CASE WHEN download_status='COMPLETED' THEN queue_id ELSE %s END,
                          procurement_id=%s,
                          source_table=%s,
                          source_id=COALESCE(source_id, %s),
@@ -240,7 +240,7 @@ class S13V2StateRepository(ProcessingStateRepository):
                 self.logger.warning(f"S13 document_files row missing for url_hash={url_hash} or file_name={file_name}")
         conn.commit()
 
-    def record_download_attempt(self, queue_id, procurement_id, source_url, url_hash, attempt_number, result, error_class=None, http_status=None, bytes_received=None, duration_ms=None):
+    def record_download_attempt(self, queue_id, procurement_id, source_url, url_hash, attempt_number, result, error_class=None, http_status=None, bytes_received=None, duration_ms=None, started_at=None, finished_at=None):
         conn = self._get_conn()
         with conn.cursor() as cur:
             cur.execute(
@@ -254,7 +254,7 @@ class S13V2StateRepository(ProcessingStateRepository):
                    (queue_id, procurement_id, file_id, source_url, url_hash, attempt_number,
                     started_at, finished_at, http_status, error_class, bytes, latency, result,
                     duration_ms, bytes_received, pipeline_generation)
-                   VALUES (%s,%s,%s,%s,%s,%s,NOW(),NOW(),%s,%s,%s,%s,%s,%s,%s,%s)
+                   VALUES (%s,%s,%s,%s,%s,%s,COALESCE(%s,NOW()),COALESCE(%s,NOW()),%s,%s,%s,%s,%s,%s,%s,%s)
                 """,
                 (
                     queue_id,
@@ -263,6 +263,8 @@ class S13V2StateRepository(ProcessingStateRepository):
                     source_url,
                     url_hash,
                     attempt_number,
+                    started_at,
+                    finished_at,
                     http_status,
                     error_class,
                     bytes_received,

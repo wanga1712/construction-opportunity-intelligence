@@ -76,6 +76,54 @@ class S13V2QueueProducer:
 
     # ── public API ────────────────────────────────────────────────────────────
 
+    def enqueue_accepted_primary_download(self, row, assessment_id, projection):
+        """Append one category-independent DOWNLOAD_ONLY task for an accepted PRIMARY."""
+        if projection.get("scope") != "primary_qualification.v2" or projection.get("accepted") is not True:
+            raise ValueError("only an accepted primary_qualification.v2 result can enqueue downloads")
+        procurement_id = int(row["id"])
+        admission_conn = psycopg2.connect(**self._crm_dsn)
+        try:
+            admission = load_authority_one(admission_conn, procurement_id)
+        finally:
+            admission_conn.close()
+        if not is_queue_eligible(admission):
+            return {"action": "skipped_not_eligible", "procurement_id": procurement_id}
+
+        doc = psycopg2.connect(**self._doc_dsn)
+        try:
+            with doc.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                # Transaction-scoped lock plus insert-only semantics prevent duplicate dispatch;
+                # existing or failed task rows are never reset or rewritten.
+                cur.execute("SELECT pg_advisory_xact_lock(%s, %s)", (941, procurement_id))
+                cur.execute("""SELECT id, status FROM document_processing_queue
+                    WHERE procurement_id=%s AND pipeline_generation='S13_V2_DOWNLOAD_ONLY'
+                    ORDER BY id DESC LIMIT 1""", (procurement_id,))
+                existing = cur.fetchone()
+                if existing:
+                    return {"action": "already_exists", "queue_id": existing["id"],
+                            "status": existing["status"], "procurement_id": procurement_id}
+                cur.execute("""INSERT INTO document_processing_queue
+                    (procurement_id, source_table, source_id, contract_number,
+                     assessment_id, category_codes, category_context,
+                     candidate_level, candidate_score, research_action, research_depth,
+                     queue_lane, priority_score, status, pipeline_generation)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'DOWNLOAD_ONLY','normal',
+                            'open_active',30,'PENDING','S13_V2_DOWNLOAD_ONLY') RETURNING id""",
+                    (procurement_id, row["source_table"], row["source_id"],
+                     row.get("contract_number"), assessment_id, [],
+                     psycopg2.extras.Json({"admission": context_admission_fields(admission),
+                                           "primary_scope": "primary_qualification.v2",
+                                           "download_only": True}), None, None))
+                result = cur.fetchone()
+            doc.commit()
+            return {"action": "inserted", "queue_id": result["id"],
+                    "procurement_id": procurement_id}
+        except Exception:
+            doc.rollback()
+            raise
+        finally:
+            doc.close()
+
     def run(
         self,
         procurement_id: Optional[int] = None,

@@ -66,6 +66,23 @@ class WorkerTests(unittest.TestCase):
         changed = dict(moved, end_date="2027-01-20")
         self.assertNotEqual(before, canonical_fingerprint(changed))
 
+    def test_accepted_primary_dispatches_callback_after_persisting_result(self):
+        callback = Mock()
+        self.assertEqual(process_candidate(
+            self.row, self.store, self.builder, self.qualifier, accepted_callback=callback), "success")
+        callback.assert_called_once()
+        args = callback.call_args.args
+        self.assertEqual(args[0], self.row)
+        self.assertEqual(args[1], (19, canonical_fingerprint(self.row)))
+        self.assertTrue(args[2]["accepted"])
+
+    def test_rejected_primary_does_not_dispatch_callback(self):
+        callback = Mock()
+        self.qualifier.return_value = fixture_result(gate="FAIL")
+        self.assertEqual(process_candidate(
+            self.row, self.store, self.builder, self.qualifier, accepted_callback=callback), "failed")
+        callback.assert_not_called()
+
     def test_primary_consumer_reads_namespace_without_current_marker(self):
         conn = MagicMock()
         cur = conn.cursor.return_value.__enter__.return_value

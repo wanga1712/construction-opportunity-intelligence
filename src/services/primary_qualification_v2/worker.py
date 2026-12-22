@@ -8,7 +8,7 @@ from .store import AssessmentStore
 
 
 def process_candidate(row, store, input_builder, qualifier=qualify_primary_v2,
-                      requalification_cycle_id=None):
+                      requalification_cycle_id=None, accepted_callback=None):
     fingerprint = canonical_fingerprint(row)
     with store.lock(row["id"]) as acquired:
         if not acquired:
@@ -26,11 +26,14 @@ def process_candidate(row, store, input_builder, qualifier=qualify_primary_v2,
                           status="RUNTIME_ERROR", validation_error=f"{type(error).__name__}: {error}")
         projection = project_result(result, row["id"])
         store.finish(assessment_id, projection, source)
+        if projection["accepted"] and accepted_callback is not None:
+            accepted_callback(row, assessment_id, projection)
         return "success" if projection["accepted"] else "failed"
 
 
 def run_primary_batch(connection, limit=100, procurement_id=None,
-                      requalification_cycle_id=None, recovery_procurement_ids=None):
+                      requalification_cycle_id=None, recovery_procurement_ids=None,
+                      accepted_callback=None):
     if recovery_procurement_ids is not None and requalification_cycle_id is None:
         raise ValueError("recovery allowlist requires requalification_cycle_id")
     # Fail before reservation or inference if durable transport isn't configured.
@@ -40,6 +43,9 @@ def run_primary_batch(connection, limit=100, procurement_id=None,
             raise RuntimeError(f"{key} is required for DeepSeek primary processing")
     if limit < 1:
         raise ValueError("limit must be positive")
+    if accepted_callback is None and os.getenv("PRIMARY_DOWNLOAD_QUEUE_ENABLED", "").strip() == "1":
+        from src.services.s13_v2_queue_producer import S13V2QueueProducer
+        accepted_callback = S13V2QueueProducer().enqueue_accepted_primary_download
     store = AssessmentStore(connection)
     counts = dict(success=0, failed=0, cached=0, busy=0, preparation_errors=0,
                   backend="deepseek_v2", queue_produced=0)
@@ -50,7 +56,8 @@ def run_primary_batch(connection, limit=100, procurement_id=None,
         try:
             outcome = process_candidate(
                 row, store, lambda r: build_input(connection, r),
-                requalification_cycle_id=requalification_cycle_id)
+                requalification_cycle_id=requalification_cycle_id,
+                accepted_callback=accepted_callback)
             counts[outcome] += 1
         except Exception as error:
             connection.rollback()

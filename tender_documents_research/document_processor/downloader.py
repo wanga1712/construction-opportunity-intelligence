@@ -3,6 +3,7 @@ import hashlib
 import re
 import shutil
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
 from dataclasses import dataclass
@@ -423,9 +424,11 @@ class Downloader:
 
         for attempt in range(2):
             attempt_number = attempt + 1
+            attempt_started_at = datetime.now(timezone.utc)
             attempt_start = time.monotonic()
             self.logger.debug(f"[{task_id}] Скачивание из источника (попытка {attempt_number}/2): {url}")
             local_path = self._download_single(task_dir, url, suggested_name_for_download)
+            attempt_finished_at = datetime.now(timezone.utc)
             duration_ms = int((time.monotonic() - attempt_start) * 1000)
             if local_path is None:
                 self.logger.warning(f"[{task_id}] Не удалось скачать: {url}")
@@ -439,6 +442,8 @@ class Downloader:
                         "FAILED",
                         error_class="TRANSIENT" if "zakupki.gov.ru" in url else "PERMANENT",
                         duration_ms=duration_ms,
+                        started_at=attempt_started_at,
+                        finished_at=attempt_finished_at,
                     )
                 continue
 
@@ -460,6 +465,8 @@ class Downloader:
                             error_class="PERMANENT",
                             bytes_received=bytes_received,
                             duration_ms=duration_ms,
+                            started_at=attempt_started_at,
+                            finished_at=attempt_finished_at,
                         )
                     try: local_path.unlink(missing_ok=True)
                     except Exception: pass
@@ -485,6 +492,8 @@ class Downloader:
                     "SUCCESS",
                     bytes_received=ok_file.stat().st_size if ok_file.exists() else bytes_received,
                     duration_ms=duration_ms,
+                    started_at=attempt_started_at,
+                    finished_at=attempt_finished_at,
                 )
             break
 

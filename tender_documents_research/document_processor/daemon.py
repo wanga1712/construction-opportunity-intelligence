@@ -107,6 +107,10 @@ class DocumentProcessorDaemon:
         print("daemon_init_after_matcher", flush=True)
         self.enhancer = FileEnhancer()
         self.worker_id = int(os.getenv("WORKER_ID", "1"))
+        # A controlled download recovery uses the existing downloader and persistence backend, then stops before parsing or matching.
+        self.download_only = os.getenv("DOCUMENT_PROCESSING_MODE", "").strip().upper() == "DOWNLOAD_ONLY"
+        if self.download_only and _backend_name not in ("S13_V2", "S13_V4"):
+            raise RuntimeError("DOWNLOAD_ONLY requires PROCESSING_BACKEND=S13_V2 or S13_V4")
         self.batch_size = int(os.getenv("BATCH_SIZE", "10"))
         self.sleep_seconds = int(os.getenv("DAEMON_SLEEP_SECONDS", "5"))
         self.memory_limit_bytes = int(os.getenv("MEMORY_LIMIT_BYTES", str(4 * 1024 ** 3)))
@@ -531,6 +535,15 @@ class DocumentProcessorDaemon:
                         self.logger.error(f"[S13_V2][{task_id}] {msg}")
                         backend.queue.mark_failed(task_id, msg)
                         return
+                    else:
+                        details = "; ".join(
+                            f"{getattr(f, 'error_class', 'UNKNOWN')}:{getattr(f, 'message', None) or getattr(f, 'error', None) or 'download failed'}"
+                            for f in batch.failures
+                        )
+                        msg = f"DOWNLOAD_PARTIAL: downloaded={len(files)} failed={batch.failed_count}; {details}"
+                        self.logger.error(f"[S13_V2][{task_id}] {msg}")
+                        backend.queue.mark_failed(task_id, msg)
+                        return
             except Exception as dl_exc:
                 msg = str(dl_exc)
                 if "NoDocumentLinksError" in type(dl_exc).__name__:
@@ -557,6 +570,12 @@ class DocumentProcessorDaemon:
                     backend.queue.mark_failed(task_id, msg)
                     return
                 backend.queue.mark_no_links(task_id, "No researchable document links")
+                return
+            if self.download_only:
+                # Downloader persists file/status records through state_repo. Do not invoke parsing or matching.
+                backend.queue.mark_download_completed(task_id, len(files))
+                self.logger.info(f"[S13_V2][{task_id}] DOWNLOAD_ONLY completed files={len(files)}")
+                print(f"[S13_V2][{task_id}] DOWNLOAD_ONLY COMPLETED files={len(files)}", flush=True)
                 return
             proc_result = self.s13_pipeline.process_task(
                 queue_id=task_id,
