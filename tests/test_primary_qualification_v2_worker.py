@@ -25,6 +25,11 @@ class MemoryStore:
                        for key in self.records)
         return (procurement_id, fingerprint) in self.records
 
+    def accepted_for_dispatch(self, procurement_id, fingerprint, requalification_cycle_id=None):
+        key = (procurement_id, fingerprint, requalification_cycle_id) if requalification_cycle_id else (procurement_id, fingerprint)
+        value = self.records.get(key, {}).get('projection')
+        return (key, value) if value and value.get('accepted') else None
+
     def reserve(self, row, fingerprint, source, requalification_cycle_id=None):
         key = (row["id"], fingerprint, requalification_cycle_id) if requalification_cycle_id else (row["id"], fingerprint)
         self.records[key] = dict(source=copy.deepcopy(source), status="PENDING")
@@ -75,6 +80,14 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(args[0], self.row)
         self.assertEqual(args[1], (19, canonical_fingerprint(self.row)))
         self.assertTrue(args[2]["accepted"])
+
+    def test_failed_dispatch_replays_cached_accepted_without_inference(self):
+        callback = Mock(side_effect=[RuntimeError('queue unavailable'), None])
+        with self.assertRaises(RuntimeError):
+            process_candidate(self.row, self.store, self.builder, self.qualifier, accepted_callback=callback)
+        self.assertEqual(process_candidate(self.row, self.store, self.builder, self.qualifier, accepted_callback=callback), 'cached')
+        self.qualifier.assert_called_once()
+        self.assertEqual(callback.call_count, 2)
 
     def test_rejected_primary_does_not_dispatch_callback(self):
         callback = Mock()

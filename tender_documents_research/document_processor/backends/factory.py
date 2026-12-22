@@ -15,7 +15,7 @@ import os
 from dataclasses import dataclass
 from typing import Optional
 
-from .queue_repository import QueueRepository, S13V2QueueRepository, LegacyQueueRepository
+from .queue_repository import QueueRepository, S13V2QueueRepository, LegacyQueueRepository, PIPELINE_DOWNLOAD_ONLY
 from .state_repository import ProcessingStateRepository, LegacyStateRepository, S13V2StateRepository
 
 
@@ -35,7 +35,10 @@ def create_processing_backend(backend_name: str, db=None) -> ProcessingBackend:
     if backend_name in ("S13_V2", "S13_V4"):
         dsn = _load_s13_dsn()
         gen = "S13_V4_EXHAUSTIVE_CONTEXT" if backend_name == "S13_V4" else "S13_V2"
-        queue_repo = S13V2QueueRepository(dsn, pipeline_generation=gen)
+        # Queue generation is isolated; retain the selected artifact generation for file reuse.
+        download_only = os.getenv("DOCUMENT_PROCESSING_MODE", "").strip().upper() == "DOWNLOAD_ONLY"
+        queue_gen = PIPELINE_DOWNLOAD_ONLY if download_only else gen
+        queue_repo = S13V2QueueRepository(dsn, pipeline_generation=queue_gen)
         
         from .s13_results import S13V2ResultStore
         result_store = S13V2ResultStore(dsn, pipeline_generation=gen)

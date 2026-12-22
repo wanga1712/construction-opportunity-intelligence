@@ -81,6 +81,31 @@ class AssessmentStore:
         )
         return not retryable
 
+    def accepted_for_dispatch(self, procurement_id, fingerprint, requalification_cycle_id=None):
+        """Replay only the latest accepted result if it still matches the source/cycle."""
+        with self.conn.cursor() as cur:
+            cur.execute("""SELECT id, input_fingerprint, normalized_result
+                 FROM procurement_ai_assessments
+                WHERE procurement_id=%s AND normalized_result->>'scope'=%s
+                  AND normalized_result->>'accepted'='true' AND status='SUCCESS'
+                ORDER BY assessment_version DESC,id DESC LIMIT 1""",
+                (procurement_id, SCOPE))
+            result = cur.fetchone()
+        self.conn.commit()
+        if result is None:
+            return None
+        if isinstance(result, dict):
+            assessment_id, saved_fingerprint, projection = (result["id"], result["input_fingerprint"], result["normalized_result"])
+        else:
+            assessment_id, saved_fingerprint, projection = result
+        if isinstance(projection, str):
+            projection = json.loads(projection)
+        if saved_fingerprint != fingerprint or not isinstance(projection, dict):
+            return None
+        if requalification_cycle_id is not None and projection.get("requalification_cycle_id") != requalification_cycle_id:
+            return None
+        return assessment_id, projection
+
     def reserve(self, row, fingerprint, source, requalification_cycle_id=None):
         # is_current FALSE deliberately leaves legacy/category decisions intact.
         # Store exact input before issuing a paid request. PENDING after a crash

@@ -7,12 +7,14 @@ Defines the QueueRepository interface and its implementations:
 """
 import abc
 import os
+import uuid
 from typing import Any, Dict, List, Optional, Sequence
 import psycopg2
 import psycopg2.extras
 from database_work.database_connection import DatabaseManager
 
 PIPELINE_S13V2 = "S13_V2"
+PIPELINE_DOWNLOAD_ONLY = "S13_V2_DOWNLOAD_ONLY"
 
 # ADMISSION-GATE (BUSINESS_RESEARCH_ADMISSION_V2): claim is the last fail-closed
 # defense. A row is claimable only when the queue row carries a current ELIGIBLE
@@ -125,6 +127,9 @@ class S13V2QueueRepository(QueueRepository):
         if force_table:
             lane_filter += " AND q.source_table = %s"
             lane_params.append(force_table)
+
+        if self.pipeline_generation() == PIPELINE_DOWNLOAD_ONLY:
+            return self._claim_download_only(worker_id, lane_filter, lane_params)
 
         _LANE_RANK_SQL = """
             CASE q.queue_lane
@@ -270,6 +275,98 @@ class S13V2QueueRepository(QueueRepository):
             conn.rollback()
             raise
 
+    def _claim_download_only(self, worker_id, lane_filter, lane_params):
+        """Claim one isolated stage-4 task. No automatic stale takeover."""
+        token = uuid.uuid4().hex
+        conn = self._get_conn()
+        try:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(f"""
+                    UPDATE document_processing_queue
+                       SET status='PROCESSING', worker_id=%s, started_at=NOW(),
+                           claimed_at=NOW(), heartbeat_at=NOW(), claim_token=%s,
+                           lease_expires_at=NULL, attempt_count=attempt_count+1
+                     WHERE id IN (
+                         SELECT q.id FROM document_processing_queue q
+                          WHERE q.status='PENDING'
+                            AND q.pipeline_generation=%s
+                            AND q.research_action='DOWNLOAD_ONLY'
+                            AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=NOW())
+                            {_ADMISSION_FILTER}
+                            {lane_filter}
+                          ORDER BY q.priority_score DESC NULLS LAST, q.id
+                          LIMIT 1 FOR UPDATE SKIP LOCKED
+                     )
+                    RETURNING id, procurement_id, source_table, source_id,
+                              contract_number, queue_lane, pipeline_generation,
+                              research_action, research_depth, category_codes, claim_token
+                """, [worker_id, token, PIPELINE_DOWNLOAD_ONLY] + lane_params)
+                rows = cur.fetchall()
+            conn.commit()
+            return self._adapt_rows(rows)
+        except Exception:
+            conn.rollback()
+            raise
+
+    def mark_download_terminal(self, task_id, claim_token, status, file_count=0, error=None):
+        """Persist stage-4 outcome and timing, fenced by the exact claim token."""
+        if self.pipeline_generation() != PIPELINE_DOWNLOAD_ONLY or not claim_token:
+            raise RuntimeError("DOWNLOAD_ONLY terminal write requires an isolated claim")
+        if status not in ("COMPLETED", "FAILED", "NO_LINKS"):
+            raise ValueError("invalid download terminal status")
+        if status == "COMPLETED" and file_count <= 0:
+            raise ValueError("download completion requires files")
+        conn = self._get_conn()
+        metadata = psycopg2.extras.Json({
+            "download_stage": status,
+            "documents_ready_for_parsing": status == "COMPLETED",
+            "downloaded_file_count": int(file_count),
+            "completion_scope": "DOWNLOAD_ONLY",
+        })
+        try:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    WITH a AS (
+                        SELECT count(*) FILTER (WHERE result IN ('SUCCESS','FAILED'))::int AS attempt_count,
+                               count(*) FILTER (WHERE attempt_number>1)::int AS retry_count,
+                               COALESCE(sum(duration_ms) FILTER (WHERE result IN ('SUCCESS','FAILED')),0)::bigint AS network_duration_ms,
+                               COALESCE(sum(CASE WHEN result='SUCCESS' THEN COALESCE(bytes_received,bytes,0) ELSE 0 END),0)::bigint AS bytes_downloaded,
+                               COALESCE(sum(COALESCE(bytes_received,bytes,0)) FILTER (WHERE result IN ('SUCCESS','FAILED')),0)::bigint AS bytes_received_reported,
+                               count(*) FILTER (WHERE result='SKIPPED')::int AS reused_attempts,
+                               count(*) FILTER (WHERE result='FAILED')::int AS failed_attempts,
+                               count(DISTINCT file_id) FILTER (WHERE result='SUCCESS')::int AS successful_file_count,
+                               min(started_at) FILTER (WHERE result IN ('SUCCESS','FAILED')) AS first_network_at,
+                               max(finished_at) FILTER (WHERE result IN ('SUCCESS','FAILED')) AS last_network_at
+                          FROM download_attempts WHERE queue_id=%s
+                    )
+                    UPDATE document_processing_queue q
+                       SET status=%s, completed_at=NOW(), last_error=%s,
+                           worker_id=NULL, claim_token=NULL, heartbeat_at=NULL,
+                           lease_expires_at=NULL,
+                           category_context=COALESCE(q.category_context,'{}'::jsonb) || %s::jsonb ||
+                             jsonb_build_object('download_metrics',jsonb_build_object(
+                               'metrics_version',2,'recorded_at',NOW(),
+                               'queue_wait_ms',GREATEST(0,(extract(epoch FROM (q.started_at-q.created_at))*1000)::bigint),
+                               'stage_elapsed_ms',GREATEST(0,(extract(epoch FROM (NOW()-q.started_at))*1000)::bigint),
+                               'first_network_at',a.first_network_at,'last_network_at',a.last_network_at,
+                               'attempt_count',a.attempt_count,'retry_count',a.retry_count,
+                               'network_duration_ms',a.network_duration_ms,
+                               'files_reported_downloaded',%s,'successful_file_count',a.successful_file_count,
+                               'reused_attempt_count',a.reused_attempts,'failed_attempt_count',a.failed_attempts,
+                               'bytes_downloaded',a.bytes_downloaded,'bytes_received_reported',a.bytes_received_reported))
+                      FROM a
+                     WHERE q.id=%s AND q.pipeline_generation=%s
+                       AND q.research_action='DOWNLOAD_ONLY' AND q.status='PROCESSING'
+                       AND q.claim_token=%s
+                """, (task_id,status,error[:2000] if error else None,metadata,int(file_count),
+                      task_id,PIPELINE_DOWNLOAD_ONLY,claim_token))
+                if cur.rowcount != 1:
+                    raise RuntimeError(f"DOWNLOAD_ONLY claim lost: {task_id}")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
     @staticmethod
     def _adapt_rows(rows) -> List[Dict[str, Any]]:
         """Adapt DB rows to legacy-compatible dict format."""
@@ -325,6 +422,8 @@ class S13V2QueueRepository(QueueRepository):
         conn.commit()
 
     def reset_stale(self, stale_minutes: int, worker_id: int) -> int:
+        if self.pipeline_generation() == PIPELINE_DOWNLOAD_ONLY:
+            return 0  # explicit reconciliation only; never reclaim stage 4 by age
         conn = self._get_conn()
         with conn.cursor() as cur:
             cur.execute(
@@ -332,6 +431,7 @@ class S13V2QueueRepository(QueueRepository):
                       SET status='PENDING', worker_id=NULL, started_at=NULL,
                           last_error='reset_stale'
                     WHERE status='PROCESSING'
+                      AND pipeline_generation IS DISTINCT FROM 'S13_V2_DOWNLOAD_ONLY'
                       AND (worker_id = %s OR started_at < NOW() - (%s || ' minutes')::interval)
                 RETURNING id""",
                 (worker_id, str(stale_minutes)),
@@ -341,12 +441,15 @@ class S13V2QueueRepository(QueueRepository):
         return count
 
     def requeue_error_tasks(self) -> int:
+        if self.pipeline_generation() == PIPELINE_DOWNLOAD_ONLY:
+            return 0
         conn = self._get_conn()
         with conn.cursor() as cur:
             cur.execute(
                 """UPDATE document_processing_queue
                       SET status='PENDING', worker_id=NULL, started_at=NULL
                     WHERE status='FAILED'
+                      AND pipeline_generation IS DISTINCT FROM 'S13_V2_DOWNLOAD_ONLY'
                 RETURNING id"""
             )
             count = cur.rowcount

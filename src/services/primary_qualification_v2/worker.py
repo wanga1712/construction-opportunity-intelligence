@@ -14,6 +14,10 @@ def process_candidate(row, store, input_builder, qualifier=qualify_primary_v2,
         if not acquired:
             return "busy"
         if store.exists(row["id"], fingerprint, requalification_cycle_id):
+            if accepted_callback is not None:
+                previous = store.accepted_for_dispatch(row['id'], fingerprint, requalification_cycle_id)
+                if previous is not None:
+                    accepted_callback(row, *previous)
             return "cached"
         source = input_builder(row)
         assessment_id = store.reserve(row, fingerprint, source, requalification_cycle_id)

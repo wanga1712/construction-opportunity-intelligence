@@ -48,6 +48,9 @@ class DocumentProcessorDaemon:
         load_dotenv(dotenv_path=env_path)
         print("daemon_init_start", flush=True)
         self.logger = get_logger()
+        self.download_only = os.getenv("DOCUMENT_PROCESSING_MODE", "").strip().upper() == "DOWNLOAD_ONLY"
+        if self.download_only and os.getenv("PROCESSING_BACKEND", "LEGACY") not in ("S13_V2", "S13_V4"):
+            raise RuntimeError("DOWNLOAD_ONLY requires PROCESSING_BACKEND=S13_V2 or S13_V4")
 
         if db_configs is None:
             db_configs = {
@@ -75,6 +78,8 @@ class DocumentProcessorDaemon:
                     'port': os.getenv("S13_DOCUMENT_DB_PORT", "5432"),
                 }
 
+        if self.download_only:
+            db_configs = {k: v for k, v in db_configs.items() if k != 'product_catalog_2'}
         self.db = DatabaseManager(db_configs)
         # ─────────────────────────────────────────────────────────────────
         # PROCESSING_BACKEND=LEGACY (or unset) → legacy path unchanged
@@ -89,9 +94,10 @@ class DocumentProcessorDaemon:
 
         print("daemon_db_ready", flush=True)
         self.queue_manager = QueueManager(getattr(self, "s13_backend", None), self.db)
-        self.search_profiles = load_search_profiles()
-        self.logger.info(f"Search profile config loaded: {self.search_profiles.summary()}")
-        print(f"search_profiles: {self.search_profiles.summary()}", flush=True)
+        self.search_profiles = None if self.download_only else load_search_profiles()
+        if self.search_profiles is not None:
+            self.logger.info(f"Search profile config loaded: {self.search_profiles.summary()}")
+            print(f"search_profiles: {self.search_profiles.summary()}", flush=True)
         download_base_dir = self._resolve_download_base_dir(_backend_name)
         # _db_alias must always target tender_monitor for registry/link tables which reside on S7
         _db_alias = "tender_monitor"
@@ -101,16 +107,12 @@ class DocumentProcessorDaemon:
             db_alias=_db_alias,
             state_repo=self.s13_backend.state if self.s13_backend else None,
         )
-        self.parser_factory = ParserFactory()
+        self.parser_factory = None if self.download_only else ParserFactory()
         print("daemon_init_before_matcher", flush=True)
-        self.matcher = KeywordMatcher(self.db)
+        self.matcher = None if self.download_only else KeywordMatcher(self.db)
         print("daemon_init_after_matcher", flush=True)
-        self.enhancer = FileEnhancer()
+        self.enhancer = None if self.download_only else FileEnhancer()
         self.worker_id = int(os.getenv("WORKER_ID", "1"))
-        # A controlled download recovery uses the existing downloader and persistence backend, then stops before parsing or matching.
-        self.download_only = os.getenv("DOCUMENT_PROCESSING_MODE", "").strip().upper() == "DOWNLOAD_ONLY"
-        if self.download_only and _backend_name not in ("S13_V2", "S13_V4"):
-            raise RuntimeError("DOWNLOAD_ONLY requires PROCESSING_BACKEND=S13_V2 or S13_V4")
         self.batch_size = int(os.getenv("BATCH_SIZE", "10"))
         self.sleep_seconds = int(os.getenv("DAEMON_SLEEP_SECONDS", "5"))
         self.memory_limit_bytes = int(os.getenv("MEMORY_LIMIT_BYTES", str(4 * 1024 ** 3)))
@@ -134,7 +136,7 @@ class DocumentProcessorDaemon:
             logger=self.logger,
             is_over_memory_limit=self.maintenance.over_memory_limit
         )
-        self.s13_pipeline = S13V2Pipeline(
+        self.s13_pipeline = None if self.download_only else S13V2Pipeline(
             parser_factory=self.parser_factory,
             downloader=self.downloader,
             logger=self.logger,
@@ -144,7 +146,7 @@ class DocumentProcessorDaemon:
         # comes from the already-loaded CRM taxonomy KeywordMatcher.  Passing
         # DatabaseManager here used to make every parsed file fail inside
         # MatchEngine.process_text(), leaving zero successfully processed files.
-        self.match_engine = MatchEngine(
+        self.match_engine = None if self.download_only else MatchEngine(
             keywords=list(self.matcher.keywords),
             stop_phrases=list(self.matcher.stop_phrases),
             custom_thresholds=dict(self.matcher.custom_thresholds),
@@ -155,7 +157,7 @@ class DocumentProcessorDaemon:
             "DOCUMENT_PIPELINE_GENERATION",
             "S13_V4_EXHAUSTIVE_CONTEXT",
         )
-        self.s13_persistence = S13V2TaskPersistenceService(self.db, pipeline_generation=gen)
+        self.s13_persistence = None if self.download_only else S13V2TaskPersistenceService(self.db, pipeline_generation=gen)
         self.morning_boost = MorningPriorityBoost()
         self.populate_coordinator = QueuePopulateCoordinator(
             self.queue_manager, self.morning_boost, self.logger
@@ -166,7 +168,8 @@ class DocumentProcessorDaemon:
         except Exception:
             pass
 
-        self.maintenance.reset_stale_tasks()
+        if not self.download_only:
+            self.maintenance.reset_stale_tasks()
 
     def _resolve_download_base_dir(self, backend_name: str) -> Path:
         """Resolve download root. S13_V2/V4 must fail closed instead of falling back to /opt."""
@@ -224,7 +227,7 @@ class DocumentProcessorDaemon:
         print("run_once_start", flush=True)
 
         try:
-            if os.getenv("REQUEUE_ERRORS") == "1":
+            if not self.download_only and os.getenv("REQUEUE_ERRORS") == "1":
                 n = self.maintenance.requeue_error_tasks()
                 if n is not None:
                     self.logger.info(f"Переочередили задач со статусом error: {n}")
@@ -508,6 +511,13 @@ class DocumentProcessorDaemon:
         source_table = task.get("source_table", "")
         contract_number = task.get("contract_number", "") or ""
         backend = self.s13_backend
+        stage4_task = task.get('pipeline_generation') == 'S13_V2_DOWNLOAD_ONLY' and task.get('research_action') == 'DOWNLOAD_ONLY'
+        if self.download_only != stage4_task:
+            self.logger.error(f"Refusing incompatible worker/task mode: {task_id}")
+            return
+        if self.download_only:
+            self._process_download_only(task)
+            return
         self.logger.info(
             f"[S13_V2][{task_id}] Processing procurement={procurement_id}"
         )
@@ -571,12 +581,6 @@ class DocumentProcessorDaemon:
                     return
                 backend.queue.mark_no_links(task_id, "No researchable document links")
                 return
-            if self.download_only:
-                # Downloader persists file/status records through state_repo. Do not invoke parsing or matching.
-                backend.queue.mark_download_completed(task_id, len(files))
-                self.logger.info(f"[S13_V2][{task_id}] DOWNLOAD_ONLY completed files={len(files)}")
-                print(f"[S13_V2][{task_id}] DOWNLOAD_ONLY COMPLETED files={len(files)}", flush=True)
-                return
             proc_result = self.s13_pipeline.process_task(
                 queue_id=task_id,
                 procurement_id=procurement_id,
@@ -604,6 +608,37 @@ class DocumentProcessorDaemon:
                 backend.queue.mark_failed(task_id, msg)
             except Exception:
                 pass
+
+    def _process_download_only(self, task: dict) -> None:
+        task_id = task["id"]
+        token = task.get("claim_token")
+        if not token:
+            raise RuntimeError("DOWNLOAD_ONLY task has no claim token")
+        status, error, file_count = "FAILED", None, 0
+        try:
+            batch = self.pipeline.prefetch_task(
+                task_id, task.get("contract_number") or "", task["source_table"],
+                procurement_id=task["procurement_id"], source_id=task.get("source_id"))
+            file_count = len(batch.files)
+            if batch.failed_count:
+                reasons = "; ".join(
+                    f"{getattr(f, 'error_class', 'UNKNOWN')}:{getattr(f, 'error_message', None) or 'download failed'}"
+                    for f in batch.failures)
+                error = f"DOWNLOAD_FAILED: files={file_count}; failed={batch.failed_count}; {reasons}"
+            elif not file_count:
+                error = "DOWNLOAD_FAILED: no usable files returned"
+            elif any(not Path(path).is_file() or Path(path).stat().st_size <= 0 for path in batch.files):
+                error = "DOWNLOAD_FAILED: missing or empty returned file"
+            else:
+                status = "COMPLETED"
+        except NoDocumentLinksError as exc:
+            status, error = "NO_LINKS", str(exc)
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        # Existing downloader performs bounded per-link attempts. No automatic
+        # queue-wide retry or stale reclaim; retain partial artifacts and history.
+        self.s13_backend.queue.mark_download_terminal(task_id, token, status, file_count, error)
+        self.logger.info(f"[DOWNLOAD_ONLY][{task_id}] {status}; files={file_count}")
 
     def run_forever(self) -> None:
         self.logger.info("Демон запущен в режиме непрерывной работы")

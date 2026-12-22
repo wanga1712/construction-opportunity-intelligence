@@ -81,6 +81,11 @@ class S13V2QueueProducer:
         if projection.get("scope") != "primary_qualification.v2" or projection.get("accepted") is not True:
             raise ValueError("only an accepted primary_qualification.v2 result can enqueue downloads")
         procurement_id = int(row["id"])
+        medal = str(projection.get('final_preliminary_medal') or '').upper()
+        # Ordinal dispatch rank, not a model/category score.
+        priority = {'GOLD': 4, 'SILVER': 3, 'BRONZE': 2, 'WOOD': 1}.get(medal)
+        if priority is None:
+            raise ValueError('accepted PRIMARY has no valid medal')
         admission_conn = psycopg2.connect(**self._crm_dsn)
         try:
             admission = load_authority_one(admission_conn, procurement_id)
@@ -108,12 +113,13 @@ class S13V2QueueProducer:
                      candidate_level, candidate_score, research_action, research_depth,
                      queue_lane, priority_score, status, pipeline_generation)
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'DOWNLOAD_ONLY','normal',
-                            'open_active',30,'PENDING','S13_V2_DOWNLOAD_ONLY') RETURNING id""",
+                            'open_active',%s,'PENDING','S13_V2_DOWNLOAD_ONLY') RETURNING id""",
                     (procurement_id, row["source_table"], row["source_id"],
                      row.get("contract_number"), assessment_id, [],
-                     psycopg2.extras.Json({"admission": context_admission_fields(admission),
+                     psycopg2.extras.Json({**context_admission_fields(admission),
                                            "primary_scope": "primary_qualification.v2",
-                                           "download_only": True}), None, None))
+                                           "primary_medal": medal,
+                                           "download_only": True}), medal, None, priority))
                 result = cur.fetchone()
             doc.commit()
             return {"action": "inserted", "queue_id": result["id"],
