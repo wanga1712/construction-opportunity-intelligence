@@ -89,6 +89,16 @@ class S13V2QueueProducer:
         admission_conn = psycopg2.connect(**self._crm_dsn)
         try:
             admission = load_authority_one(admission_conn, procurement_id)
+            with admission_conn.cursor() as cur:
+                cur.execute("""SELECT id, normalized_result->>'final_preliminary_medal'
+                      FROM procurement_ai_assessments
+                     WHERE procurement_id=%s AND status='SUCCESS'
+                       AND normalized_result->>'scope'='primary_qualification.v2'
+                       AND normalized_result->>'accepted'='true'
+                     ORDER BY assessment_version DESC,id DESC LIMIT 1""", (procurement_id,))
+                persisted = cur.fetchone()
+            if persisted is None or persisted[0] != assessment_id or persisted[1] != medal:
+                return {"action": "skipped_not_effective_primary", "procurement_id": procurement_id}
         finally:
             admission_conn.close()
         if not is_queue_eligible(admission):

@@ -54,6 +54,14 @@ def run_primary_batch(connection, limit=100, procurement_id=None,
     counts = dict(success=0, failed=0, cached=0, busy=0, preparation_errors=0,
                   backend="deepseek_v2", queue_produced=0)
     errors = []
+    if accepted_callback is not None:
+        dispatch = accepted_callback
+        def counted_dispatch(row, assessment_id, projection):
+            outcome = dispatch(row, assessment_id, projection)
+            if isinstance(outcome, dict) and outcome.get('action') == 'inserted':
+                counts['queue_produced'] += 1
+            return outcome
+        accepted_callback = counted_dispatch
     for row in candidates(connection, procurement_id, recovery_procurement_ids):
         if counts["success"] + counts["failed"] + counts["preparation_errors"] >= limit:
             break

@@ -101,7 +101,7 @@ class Downloader:
         self.download_coordinator = DownloadCoordinator(self.db_alias)
 
     def _resolve_approved_storage_root(self) -> Optional[Path]:
-        if os.getenv("PROCESSING_BACKEND") != "S13_V2":
+        if os.getenv("PROCESSING_BACKEND") not in ("S13_V2", "S13_V4"):
             return None
         raw = os.getenv("DOCUMENT_STORAGE_ROOT")
         if not raw:
@@ -117,7 +117,7 @@ class Downloader:
         return root
 
     def _is_reusable_local_path(self, path: Path) -> bool:
-        if not path.exists() or not path.is_file():
+        if not path.exists() or not path.is_file() or path.stat().st_size <= 0:
             return False
         approved_storage_root = getattr(self, "approved_storage_root", None)
         if approved_storage_root is None:
@@ -273,6 +273,11 @@ class Downloader:
                         failures.append(failure)
                 except Exception as exc:
                     self.logger.error(f"[{task_id}] Ошибка при параллельном скачивании файла: {exc}", exc_info=True)
+                    failures.append(DownloadFailure(
+                        source_link_id=None, source_url=source_url,
+                        url_hash=hashlib.sha256(source_url.encode("utf-8")).hexdigest(),
+                        error_class="UNKNOWN", http_status=None,
+                        error_message=f"{type(exc).__name__}: {exc}", latency_ms=0))
 
         self.logger.info(f"[{task_id}] Скачано {len(raw_files)} файлов. Начинаю распаковку архивов...")
 
@@ -306,6 +311,10 @@ class Downloader:
                     self.logger.warning(
                         f"[{task_id}] Распаковка архива не дала файлов: {f.name}"
                     )
+                    failures.append(DownloadFailure(
+                        source_link_id=None, source_url=parent_url or "",
+                        url_hash=u_hash or "", error_class="PERMANENT", http_status=None,
+                        error_message=error_message, latency_ms=0))
                     if tender_id is not None and table_source and self.state_repo:
                         self.state_repo.finalize_download_status(
                             tender_id,

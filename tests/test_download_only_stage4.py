@@ -91,6 +91,20 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
             71, "claim-71", "NO_LINKS", 0, "no canonical links")
         daemon.s13_pipeline.process_task.assert_not_called()
 
+    def test_partial_batch_is_failed_not_parse_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'partial.pdf'
+            path.write_bytes(b'fixture')
+            daemon = self.make_daemon(path)
+            batch = daemon.pipeline.prefetch_task.return_value
+            batch.failed_count = 1
+            batch.failures = [type('Failure', (), {'error_class': 'UNKNOWN', 'error_message': 'link exception'})()]
+            daemon._process_s13v2_task(self.task())
+            args = daemon.s13_backend.queue.mark_download_terminal.call_args.args
+            self.assertEqual(args[:4], (71, 'claim-71', 'FAILED', 1))
+            self.assertIn('link exception', args[4])
+            daemon.s13_pipeline.process_task.assert_not_called()
+
     def test_legacy_task_never_runs_in_stage4_mode(self):
         daemon = self.make_daemon(Path("/tmp/unused"))
         daemon._process_s13v2_task(dict(self.task(), pipeline_generation="S13_V2"))

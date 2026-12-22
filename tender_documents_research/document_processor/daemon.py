@@ -51,6 +51,8 @@ class DocumentProcessorDaemon:
         self.download_only = os.getenv("DOCUMENT_PROCESSING_MODE", "").strip().upper() == "DOWNLOAD_ONLY"
         if self.download_only and os.getenv("PROCESSING_BACKEND", "LEGACY") not in ("S13_V2", "S13_V4"):
             raise RuntimeError("DOWNLOAD_ONLY requires PROCESSING_BACKEND=S13_V2 or S13_V4")
+        if self.download_only and (int(os.getenv("DOCUMENT_MAX_LINKS", "0") or 0) != 0 or os.getenv("REPROCESS_COMPLETED") == "1"):
+            raise RuntimeError("DOWNLOAD_ONLY requires all resolved links and reuse of valid completed files")
 
         if db_configs is None:
             db_configs = {
