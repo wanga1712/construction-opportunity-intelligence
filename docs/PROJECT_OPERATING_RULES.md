@@ -137,6 +137,28 @@ SUPERUSER, выбирать случайный `postgres/root` login или ме
   только для явно разрешённого DDL, не для смены ownership;
 - owner менять в рамках documentation WIP запрещено.
 
+### Document intelligence — approved read-only preflight route (2026-12-23)
+
+Operator decision: for explicitly authorized read-only diagnostics on S13, use the existing PostgreSQL administrative access mechanism with the document database as the target. This is a narrowly scoped access route, not permission to change production. The existing CRM administrative route is documented above; actual sudo permission for this database/command and the document table owner must still be verified. Do not describe the route as live-tested until the probe succeeds.
+
+From the approved `ssh s13` session, run the following once:
+
+```bash
+sudo -n -u postgres psql -X -v ON_ERROR_STOP=1 -d document_intelligence <<'SQL'
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '30s';
+SELECT current_database(), current_user, current_setting('transaction_read_only');
+SELECT n.nspname, c.relname, pg_get_userbyid(c.relowner) AS table_owner
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relname = 'document_files';
+ROLLBACK;
+SQL
+```
+
+Use this same approved route for scoped catalog queries and read-only aggregate checks required by the active WIP. Every diagnostic session uses an explicit read-only transaction and rollback, no database mutations. Use only SELECT/catalog queries and transaction-local safety settings; do not invoke mutating functions, execute DDL/DML, or inspect credentials. No need to open the root-only runtime environment file. Do not copy credentials, grant privileges, change sudoers/pg_hba.conf/ownership, try other users, or circumvent a denied command. If the probe fails, report its actual error (without secrets) and stop only the affected operation. Do not repeat unchanged probes.
+
+**DDL remains a separate gate.** After the read-only probe, record the actual owner and confirm that the existing approved PostgreSQL admin mechanism supports the exact migration operation. No document DB DDL route is asserted as runtime-verified by this documentation change. Before any production migration, obtain explicit user authorization for the reviewed SQL/revision, verify the permitted execution route, writer-stop/drain readiness, backup and rollback. Do not treat read-only route approval as permission to migrate or stop services. If an administrative route is not confirmed, use `IDENTITY_AUTHORITY_MISSING` for DDL only; continue independent authorized read-only work.
+
 ## Production service identity inventory
 
 Read-only inventory получен через `systemctl show` 2026-08-16. Пустой
@@ -184,7 +206,7 @@ Read `AGENTS.md` once per task. Before infrastructure access read the common ide
 
 | Operation | Additional mandatory block |
 |---|---|
-| Database read/write | Canonical databases and technical roles |
+| Database read/write | Canonical databases and technical roles; for S13 document DB read-only checks, Document intelligence — approved read-only preflight route |
 | DDL or ownership | Ownership and DDL authority; relevant live schema and rollback |
 | Service/deployment | Production service identity inventory; affected service configuration and explicit WIP authorization |
 | PRIMARY inference/configuration | PRIMARY Gonka runtime configuration; explicit inference authorization |
