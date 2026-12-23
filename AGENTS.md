@@ -6,9 +6,17 @@ The canonical working branch is `wip-8.4-live-cohort-pipeline`. `main` is a hist
 
 ## Scope and authority
 - Work only on the task the user authorized. Do not resume stopped work without explicit authorization.
-- Before implementation, read `docs/CURRENT_WIP.md` and task-required documents. Do not start another WIP without user authorization.
-- Read `docs/PROJECT_OPERATING_RULES.md` before infrastructure operations and use only its approved access routes.
+- Before implementation, read the active section of `docs/CURRENT_WIP.md` and only task-required contracts. Do not start another WIP without user authorization.
+- Before infrastructure operations, read the applicable authority blocks specified in `docs/PROJECT_OPERATING_RULES.md`; use only approved access routes.
 - If authorities conflict, preserve evidence and resolve the conflict before dependent changes; do not guess.
+
+## Mandatory execution economy (WIP-AGENT-ECONOMY-01)
+- Keep global/local agent rules limited to host-independent safety and client/access conventions. Project authority lives here and in the linked contracts. Do not copy the project rules or WIP history into global instructions. Report conflicting or stale local instructions; do not silently override security rules.
+- Start from the exact task, target branch/SHA, latest accepted evidence and unresolved gate. Check Git/worktree state once when needed, not before every command. Reuse already-read unchanged instructions within the same task; re-read affected sections if the revision, scope, access route or evidence changes.
+- Load documentation by block: code changes → relevant architecture/module/stage contract; business logic → relevant approved business rule; SQL → relevant table/catalog; SSH, DDL or deployment → applicable operating-authority blocks; test execution → exact test command/fixture. Registries are indexes, not mandatory full reads. Historical reports/refactoring history are on-demand evidence only.
+- Do not repeat accepted tests, inventory, access discovery or audits unless a changed dependency or specific contradictory evidence invalidates them; record the reason. Use targeted file ranges, SQL aggregates and bounded output rather than dumping repositories, logs or raw rows into context. Never omit a required safety or acceptance gate to save tokens.
+- For a prepared GitHub patch, verify the specified ref/diff, run the supplied acceptance commands and fix actual failures; do not redesign or recreate working code. Execute independent authorized tasks despite unrelated blockers. Missing test infrastructure: construct the documented isolated fixture rather than repeatedly searching for retired environments.
+- Routine work: no separate planning pass, repeated preparation narration or historical recap. Report changed files/result, validation counts, SHA, deployment status and exact remaining blockers. For risky operations, state scope and safety checks concisely before execution. Do not claim completion without evidence.
 
 ## Canonical sources
 - `docs/PROJECT_OPERATING_RULES.md`: infrastructure, identities, access and source-control authority.

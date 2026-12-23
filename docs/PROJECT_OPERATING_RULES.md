@@ -6,7 +6,7 @@ The canonical working branch is `wip-8.4-live-cohort-pipeline`. `main` is a hist
 
 Статус: **единственный authoritative source** для project hosts, human
 operators, SSH identities, DB roles, service identities и deployment access.
-`AGENTS.md` требует прочитать этот файл до инфраструктурных операций. Другие
+`AGENTS.md` требует прочитать применимые блоки этого файла до инфраструктурных операций (см. порядок доступа ниже). Другие
 документы могут описывать сервисы, но не переопределяют эти правила.
 
 ## Термины и запрет смешения identities
@@ -39,15 +39,22 @@ account, host, credential или key path. Запрещено пробовать
 
 # Mandatory S13 development workflow (WIP-GIT-01)
 
-- All construction-opportunity-intelligence development and source edits run on S13 under Linux.
+- S13 under Linux is the canonical development and execution environment. A user-authorized GitHub-connected agent may prepare scoped documentation, code, SQL and test candidates directly in the canonical repository; publish on an explicitly authorized branch or separate review branch, with verified remote SHA. Never overwrite an in-flight S13 diff. Such publication is not server-side validation, WIP acceptance or deployment.
 - Windows is exclusively a connection client. Creating project checkouts, worktrees or working copies on Windows is prohibited. Existing Windows copies are recovery archives only.
 - Canonical development checkout: `/opt/construction-opportunity-intelligence`.
 - Production `/opt/CRM_Streamlit` is separate from development. Build WIP-specific isolated validation environments from the reviewed canonical revision; do not reuse retired staging copies. Explicitly verify separate test DB, queue, storage and credentials before execution.
 - Canonical GitHub: `https://github.com/wanga1712/construction-opportunity-intelligence.git`.
-- Every completed WIP must be committed and pushed from S13. After push, verify the full remote branch SHA with `git ls-remote` against the local SHA.
+- Runtime WIP acceptance requires S13 validation of the exact reviewed revision and publication of any S13 changes. For a user-authorized GitHub-prepared candidate, synchronize/reconcile it safely and verify local and remote SHA; do not recreate its implementation just to produce a new S13 commit. After any S13 push, verify full remote SHA with `git ls-remote` against local SHA.
 - A local commit without a verified push is not a completed WIP.
 - Never silently switch repository or working directory: announce the target path, branch and reason before switching.
 - If write access is unavailable, report the WIP as incomplete; do not publish to another repository.
+
+## Agent responsibility split (WIP-AGENT-ECONOMY-01)
+
+- GitHub-connected assistant: repository inspection, scoped patch/SQL/test preparation, review and documentation, when authorized by the user. No claims of live DB or runtime access without evidence.
+- S13 execution agent (Codex): synchronize the exact approved candidate, preserve dirty work, run targeted tests and live read-only queries, perform only explicitly authorized server operations, publish exact validation evidence. Implement only missing code or corrections exposed by tests; do not duplicate remote preparation.
+- Local Codex configuration (`CODEX_HOME` / user `AGENTS.md` / overrides) is not tracked here. Keep it short and generic; verify actual local instructions once when diagnosing duplicated context, without copying secrets or replacing approved SSH configuration. Do not assume a remote S13 filesystem instruction was auto-loaded by a Codex client launched elsewhere. If local and project rules conflict, identify the exact conflict and resolve it before affected changes.
+- `docs/CURRENT_WIP.md` is the current task gate, not a mandate to re-execute all historical steps. A supplied reviewed SHA, command and accepted evidence are sufficient starting points for a narrow execution task, subject to the relevant safety rules above.
 
 ## Source control authority
 
@@ -171,13 +178,19 @@ when no batch is active. Validate variable presence and file mode without
 printing values. The systemd EnvironmentFile mechanism makes this configuration
 available after reboot; no shell profile or transient environment is required.
 
-## Mandatory access discovery order
+## Mandatory access discovery order and block loading
 
-1. полностью прочитать `AGENTS.md` и этот authoritative file;
-2. использовать approved host/SSH configuration, указанную здесь;
-3. inspect existing service/environment configuration без вывода secrets;
-4. использовать подтверждённую existing identity;
-5. только затем подключаться.
+Read `AGENTS.md` once per task. Before infrastructure access read the common identity/access blocks (identity terms, canonical hosts and SSH, S13 development workflow, source control authority, and this access order). Add only the authority blocks relevant to the operation:
+
+| Operation | Additional mandatory block |
+|---|---|
+| Database read/write | Canonical databases and technical roles |
+| DDL or ownership | Ownership and DDL authority; relevant live schema and rollback |
+| Service/deployment | Production service identity inventory; affected service configuration and explicit WIP authorization |
+| PRIMARY inference/configuration | PRIMARY Gonka runtime configuration; explicit inference authorization |
+| S13 Git publication | Persistent GitHub write access from S13 |
+
+Use the approved existing identity and SSH configuration; inspect only the necessary service/environment settings without printing secrets. Then connect. Do not reread unchanged authority or rediscover verified identities within the same task. Revalidate on changed host, role, scope, configuration, revision affecting authority, or contradictory evidence. For a new task or uncertain authority, read all applicable blocks before acting. Historical consolidation records are not mandatory startup context. These economy rules never bypass access, security, production approval, isolation, rollback or validation requirements.
 
 Нельзя начинать с перебора usernames. `docs/HOSTS.md` и service documentation
 являются навигационными/операционными справками и обязаны ссылаться сюда.
