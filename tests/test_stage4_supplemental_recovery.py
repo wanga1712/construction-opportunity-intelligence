@@ -22,8 +22,7 @@ def plan(*pairs):
 class SupplementalSelectionTests(unittest.TestCase):
     def select(self, links, recovery):
         router = DocumentRouter()
-        selected, selection = router.select_target_links(links, RoutingContext())
-        return router.select_recovery_links(selected, selection, recovery)
+        return router.select_target_links(links, RoutingContext(), recovery=recovery)
 
     def test_exact_same_url_distinct_sources_without_extra_download(self):
         links = [("https://fixture/a","same.zip",101,A),
@@ -33,6 +32,46 @@ class SupplementalSelectionTests(unittest.TestCase):
         self.assertEqual({x[2] for x in result}, {101,102})
         self.assertEqual(meta["selected_link_count"],2)
         self.assertEqual(meta["deferred_link_count"],1)
+
+    def test_approved_name_deferred_documents_are_selected_without_changing_normal_mode(self):
+        router = DocumentRouter()
+        context = RoutingContext(title="Строительство школы")
+        links = [("https://fixture/a","Приложение №1 Описание объекта закупки.docx",101,A),
+                 ("https://fixture/b","медико техническое задание.pdf",102,B),
+                 ("https://fixture/c","Смета.xlsx",103,C)]
+        normal, before = router.select_target_links(links, context)
+        self.assertEqual([x[2] for x in normal],[103])
+        result, meta = router.select_target_links(links,context,recovery=plan((101,A),(102,B)))
+        self.assertEqual({x[2] for x in result},{101,102})
+        self.assertEqual(meta["selected_link_count"],2)
+        self.assertEqual(meta["deferred_link_count"],1)
+        for item in meta["decisions"]:
+            if item["source_document_id"] in (101,102):
+                self.assertEqual(item["reason"],"APPROVED_EXACT_RECOVERY")
+                self.assertEqual(item["original_reason"],"NO_TARGET_NAME_SIGNAL")
+        self.assertEqual(router.select_target_links(links,context),(normal,before))
+
+    def test_approval_does_not_override_unsupported_archive_or_missing_entry(self):
+        for name in ("attachment.7z", "archive.part2.rar"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.select([("https://fixture/a",name,101,A)],plan((101,A)))
+
+    def test_real_planner_passes_full_eligible_population_and_requires_v5(self):
+        from tender_documents_research.document_processor.downloader import Downloader
+        downloader = Downloader.__new__(Downloader)
+        downloader.state_repo = Mock(pipeline_generation="S13_V5_PHYSICAL_IDENTITY",
+                                     strict_download_identity=True)
+        downloader.document_router = DocumentRouter()
+        downloader.get_links = Mock(return_value=[
+            ("https://fixture/a","attachment.pdf",101,A),
+            ("https://fixture/b","extra.zip",102,B)])
+        downloader._load_routing_context = Mock(return_value=RoutingContext())
+        links, meta = downloader.plan_target_download("C-1","reestr_contract_44_fz",
+                                                        recovery=plan((101,A)))
+        self.assertEqual([x[2] for x in links],[101])
+        downloader.state_repo.strict_download_identity = False
+        with self.assertRaises(RuntimeError):
+            downloader.plan_target_download("C-1","reestr_contract_44_fz",recovery=plan((101,A)))
 
     def test_wrong_or_missing_key_fails(self):
         with self.assertRaises(ValueError):

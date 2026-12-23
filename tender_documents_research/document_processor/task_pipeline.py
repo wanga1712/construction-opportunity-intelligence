@@ -101,11 +101,11 @@ class TaskPipeline:
         if recovery is not None and download_plan_callback is None:
             raise RuntimeError('supplemental acquisition requires live claim persistence')
         if download_plan_callback is not None:
-            links, plan = self.downloader.plan_target_download(contract_reg_number, table_source)
             if recovery is not None:
-                if getattr(self.downloader.state_repo, 'pipeline_generation', None) != 'S13_V5_PHYSICAL_IDENTITY':
-                    raise RuntimeError('supplemental acquisition requires V5 storage')
-                links, plan = self.downloader.document_router.select_recovery_links(links, plan, recovery)
+                links, plan = self.downloader.plan_target_download(
+                    contract_reg_number, table_source, recovery=recovery)
+            else:
+                links, plan = self.downloader.plan_target_download(contract_reg_number, table_source)
             # Persist the exact selection under the live claim BEFORE any HTTP.
             download_plan_callback(plan)
             if not links and plan['eligible_link_count']:
