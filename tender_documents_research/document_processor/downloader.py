@@ -120,13 +120,15 @@ class Downloader:
         if not path.exists() or not path.is_file() or path.stat().st_size <= 0:
             return False
         approved_storage_root = getattr(self, "approved_storage_root", None)
-        if approved_storage_root is None:
-            return True
-        try:
-            path.resolve().relative_to(approved_storage_root)
-            return True
-        except ValueError:
-            return False
+        if approved_storage_root is not None:
+            try:
+                path.resolve().relative_to(approved_storage_root)
+            except ValueError:
+                return False
+        if path.suffix.lower() == ".gsfx":
+            from document_processor.file_validator import validate_open
+            return validate_open(path, self.logger)
+        return True
 
     def get_links(self, contract_reg_number: str, table_source: str) -> List[Tuple[str, Optional[str]]]:
         """?????????? ?????? (url, file_name) ?? ??????? ??????????."""

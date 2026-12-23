@@ -39,7 +39,7 @@ _COMPUTER_PATTERNS = (
 
 # Acquisition scope, not evidence or a product-category decision. Names are
 # metadata signals only; unselected documents remain unobserved.
-TARGET_SELECTION_VERSION = "STAGE4_TARGET_DOCUMENTS_V1"
+TARGET_SELECTION_VERSION = "STAGE4_TARGET_DOCUMENTS_V2"
 _COST_TARGET = (
     r"смет", r"\b(?:лср|лсс|лс|оср|сср|ссрсс|вор|вм|вмр)\b",
     r"ведомост[ьи]\s+(?:объем|работ|материал|ресурс|потребност|дефект)",
@@ -57,17 +57,6 @@ _TECH_TARGET = (
     r"описани[ея]\s+объект[а-я]*\s+закупк",
     r"техническ[а-я]*\s+характеристик", r"требовани[ея]\s+к\s+(?:товар|оборудован|материал)",
 )
-_PROJECT_PACKAGE = (
-    r"\bпсд\b", r"проектно\s+сметн", r"проектн[а-я]*\s+документац",
-    r"рабоч[а-я]*\s+документац", r"\b(?:пд|рд)\b",
-)
-_ADMIN_ARCHIVE = (
-    r"протокол", r"извещени", r"форм[а-я]*\s+заявк",
-    r"проект\s+договор", r"проект\s+контракт",
-    r"дополнительн[а-я]*\s+соглашени", r"банковск[а-я]*\s+гаранти",
-    r"инструкци[яи]\s+участник",
-)
-
 def _target_name(raw_name: str) -> str:
     return re.sub(r"[\W_]+", " ", (raw_name or "").lower().replace("ё", "е")).strip()
 
@@ -150,10 +139,11 @@ class DocumentRouter:
         """Return selected link tuples and an auditable pre-download plan.
 
         Preserve all positively identified documents, not merely top N.
-        Unknown archives are deferred when explicit targets exist. If none
-        exist, a single plausible complete archive group is the only automatic
-        fallback; several ambiguous groups require review. Never fall back to
-        downloading the entire link list.
+        Every supported archive that passed the existing source skip-list is
+        selected irrespective of other targets or procurement mode. GSFX is
+        a native estimate container and is selected by extension, not unpacked
+        as a generic ZIP. Incomplete RAR groups and unsupported archive
+        formats require review; ordinary non-target attachments stay deferred.
         """
         mode = self.detect(context).mode
         rows = []
@@ -165,17 +155,22 @@ class DocumentRouter:
             cost = self._has_any(name, _COST_TARGET)
             spec = self._has_any(name, _SPEC_TARGET)
             tech = self._has_any(name, _TECH_TARGET)
-            package = bool(group and self._has_any(name, _PROJECT_PACKAGE))
-            admin = bool(group and self._has_any(name, _ADMIN_ARCHIVE))
+            suffix = PurePath(raw_name.replace("\\", "/")).suffix.lower()
+            native_estimate = suffix == ".gsfx"
+            unsupported_archive = suffix in {".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".cab", ".z", ".001"}
             direct = mode == "computer_tz"
             target = (spec or tech or (cost and not direct))
             if mode == "construction_docs":
                 target = cost or spec
             reason = ("ESTIMATE_OR_QUANTITY" if cost and not direct else
                       "SPECIFICATION" if spec else "TECHNICAL_REQUIREMENT" if tech else None)
+            if native_estimate:
+                target, reason = True, "NATIVE_ESTIMATE_GSFX"
+            if unsupported_archive:
+                target, reason = False, "UNSUPPORTED_ARCHIVE_FORMAT"
             row = dict(link=item, group=group, entry=entry, target=target,
-                       tech=tech, package=package, admin=admin,
-                       reason=reason if target else None)
+                       tech=tech, unsupported_archive=unsupported_archive,
+                       reason=reason if target or unsupported_archive else None)
             rows.append(row)
             if group:
                 groups.setdefault(group, []).append(row)
@@ -184,7 +179,7 @@ class DocumentRouter:
         # quantity statement or specification is available.
         if mode == "construction_docs" and not any(r["target"] for r in rows):
             for r in rows:
-                if r["tech"]:
+                if r["tech"] and not r["unsupported_archive"]:
                     r.update(target=True, reason="TECHNICAL_FALLBACK")
 
         selected_groups = set()
@@ -193,38 +188,20 @@ class DocumentRouter:
             if not any(r["entry"] for r in members):
                 incomplete_groups.add(group)
                 continue
-            if any(r["target"] for r in members):
-                selected_groups.add(group)
-
-        explicit = any(r["target"] and not r["group"] for r in rows) or bool(selected_groups)
-        if not explicit:
-            named = {g for g, members in groups.items()
-                     if g not in incomplete_groups and any(r["package"] for r in members)
-                     and not any(r["admin"] for r in members)}
-            if named:
-                selected_groups.update(named)
-            else:
-                ambiguous = {g for g, members in groups.items()
-                             if g not in incomplete_groups and not any(r["admin"] for r in members)}
-                if len(ambiguous) == 1:
-                    selected_groups.update(ambiguous)
+            selected_groups.add(group)
 
         selected, decisions = [], []
         for r in rows:
             item, group = r["link"], r["group"]
             if group in selected_groups:
                 take = True
-                reason = r["reason"] or (
-                    "TARGET_ARCHIVE_VOLUME" if any(x["target"] for x in groups[group])
-                    else "PROJECT_PACKAGE_FALLBACK" if any(x["package"] for x in groups[group])
-                    else "SINGLE_AMBIGUOUS_ARCHIVE_FALLBACK")
+                reason = r["reason"] or "ARCHIVE_CONTENT_REQUIRED"
             elif group:
                 take = False
-                reason = ("ARCHIVE_ENTRY_MISSING" if group in incomplete_groups else
-                          "ADMINISTRATIVE_ARCHIVE" if r["admin"] else "ARCHIVE_DEFERRED")
+                reason = "ARCHIVE_ENTRY_MISSING"
             else:
                 take = r["target"]
-                reason = r["reason"] if take else "NO_TARGET_NAME_SIGNAL"
+                reason = r["reason"] if take or r["unsupported_archive"] else "NO_TARGET_NAME_SIGNAL"
             if take:
                 selected.append(item)
             decisions.append({
@@ -243,7 +220,7 @@ class DocumentRouter:
             "deferred_link_count": len(links) - len(selected),
             "selection_scope": "TARGETED_NOT_EXHAUSTIVE",
             "review_required": not selected and bool(links) or any(
-                d["reason"] in ("ARCHIVE_ENTRY_MISSING", "ARCHIVE_DEFERRED")
+                d["reason"] in ("ARCHIVE_ENTRY_MISSING", "UNSUPPORTED_ARCHIVE_FORMAT")
                 for d in decisions),
             "decisions": decisions,
         }

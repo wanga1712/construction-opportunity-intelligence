@@ -1,4 +1,6 @@
 import unittest
+import tempfile
+import zipfile
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -22,11 +24,11 @@ class TargetSelectionTests(unittest.TestCase):
     def test_estimates_and_quantity_statements_not_exhaustive(self):
         selected, plan = self.selected(["ЛСР_01.xlsx", "ВОР-2.pdf", "Спецификация.docx",
                                          "Протокол.pdf", "Чертеж.pdf", "Документы.zip"])
-        self.assertEqual({x[1] for x in selected}, {"ЛСР_01.xlsx", "ВОР-2.pdf", "Спецификация.docx"})
+        self.assertEqual({x[1] for x in selected}, {"ЛСР_01.xlsx", "ВОР-2.pdf", "Спецификация.docx", "Документы.zip"})
         self.assertEqual(plan["eligible_link_count"], 6)
-        self.assertEqual(plan["selected_link_count"], 3)
-        self.assertEqual(plan["deferred_link_count"], 3)
-        self.assertTrue(plan["review_required"])
+        self.assertEqual(plan["selected_link_count"], 4)
+        self.assertEqual(plan["deferred_link_count"], 2)
+        self.assertFalse(plan["review_required"])
         self.assertEqual(len(plan["decisions"]), 6)
 
     def test_all_targeted_archive_volumes_selected(self):
@@ -38,10 +40,44 @@ class TargetSelectionTests(unittest.TestCase):
         self.assertEqual([x[1] for x in selected], ["Приложение.zip"])
         self.assertEqual(plan["selected_link_count"], 1)
 
-    def test_multiple_unknown_archives_require_review(self):
-        selected, plan = self.selected(["1.zip", "2.zip", "Договор.pdf"])
+    def test_multiple_unknown_archives_selected_in_every_mode(self):
+        for context in (self.construction, RoutingContext(title="Поставка компьютеров"),
+                        RoutingContext(title="Проектирование школы"), RoutingContext(title="Поставка")):
+            selected, plan = self.selected(["1.zip", "2.zip", "Документация.part1.rar",
+                                            "Документация.part2.rar", "Договор.pdf"], context)
+            self.assertEqual({x[1] for x in selected}, {"1.zip", "2.zip",
+                                                       "Документация.part1.rar", "Документация.part2.rar"})
+            self.assertFalse(plan["review_required"])
+
+    def test_native_estimate_selected_regardless_of_name_and_mode(self):
+        for context in (self.construction, RoutingContext(title="Поставка компьютеров"),
+                        RoutingContext(title="Проектирование школы"), RoutingContext(title="Поставка")):
+            selected, plan = self.selected(["0137.GSFX", "1.pdf"], context)
+            self.assertEqual([x[1] for x in selected], ["0137.GSFX"])
+            self.assertIn("NATIVE_ESTIMATE_GSFX", [r["reason"] for r in plan["decisions"]])
+
+    def test_unsupported_archive_requires_review_not_false_completion(self):
+        selected, plan = self.selected(["Сметы.7z", "Чертеж.pdf"])
         self.assertEqual(selected, [])
         self.assertTrue(plan["review_required"])
+        self.assertEqual(plan["decisions"][0]["reason"], "UNSUPPORTED_ARCHIVE_FORMAT")
+
+    def test_gsfx_integrity_validation(self):
+        from tender_documents_research.document_processor.file_validator import validate_open
+        from tender_documents_research.document_processor.archive_extractor import ArchiveExtractor
+        with tempfile.TemporaryDirectory() as tmp:
+            valid = Path(tmp) / "valid.gsfx"
+            broken = Path(tmp) / "broken.gsfx"
+            nonestimate = Path(tmp) / "nonestimate.gsfx"
+            with zipfile.ZipFile(valid, "w") as archive:
+                archive.writestr("Data.xml", "<Estimate/>")
+            with zipfile.ZipFile(nonestimate, "w") as archive:
+                archive.writestr("readme.txt", "not an estimate")
+            broken.write_bytes(b"invalid zip")
+            self.assertTrue(validate_open(valid, Mock()))
+            self.assertFalse(validate_open(broken, Mock()))
+            self.assertFalse(validate_open(nonestimate, Mock()))
+            self.assertFalse(ArchiveExtractor(Mock()).is_archive(valid))
 
     def test_missing_archive_entry_not_silently_selected(self):
         selected, plan = self.selected(["Сметы.part2.rar"])
