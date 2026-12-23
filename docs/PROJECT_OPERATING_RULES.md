@@ -161,7 +161,7 @@ Use this same approved route for scoped catalog queries and read-only aggregate 
 
 ### S7 TenderMonitor — source resolver read-only route (2026-12-23)
 
-The infrastructure registry `hosts/s7/AGENTS.md`, `hosts/s7/DATABASE_REGISTRY.md` and `hosts/s7/docs/databases/S7_POSTGRESQL_CATALOG_INDEX.md` record the existing `ssh s7` alias and peer-authenticated catalog access on 2026-12-21. The earlier SYSTEM_INVENTORY statement that the PostgreSQL client was not usable is not evidence of current access. Catalog access is confirmed by that dated record; SELECT permission on application tables and the current session are not yet confirmed.
+The infrastructure registry `hosts/s7/AGENTS.md`, `hosts/s7/DATABASE_REGISTRY.md` and `hosts/s7/docs/databases/S7_POSTGRESQL_CATALOG_INDEX.md` record the existing `ssh s7` alias and peer-authenticated catalog access on 2026-12-21. The earlier SYSTEM_INVENTORY statement that the PostgreSQL client was not usable is not evidence of current access. Operator report, 2026-12-23: local peer-authenticated connection to tender_monitor succeeded in a READ ONLY transaction; the current role has no table-level SELECT on any of the four active/archive link tables listed below. Application-row access is BLOCKED. Do not repeat the same probe until authorized access changes. This does not authorize grants, a new identity, sudo, or another connection route.
 
 For the authorized source-resolver reconciliation, use the existing S7 SSH client configuration and local peer authentication. Do not attempt to read root-only runtime environment files on S13 or S7. No new account, password, SSH key, privilege, sudo rule or network route is required or authorized by this document.
 

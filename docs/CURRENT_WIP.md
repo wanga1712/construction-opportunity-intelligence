@@ -72,6 +72,14 @@ Stage 4 is targeted document acquisition, not exhaustive download. The prior res
 - Review revision 2f7004aa019497279982771964e22300be5e0d66: S13 reports 13/13 physical-write-fence and 11/11 download-only tests passed. V5 migration preserves legacy uniqueness by partial indexes and requires physical keys for the V5 namespace. The queue generation remains S13_V2_DOWNLOAD_ONLY. No production change.
 - The next gate is read-only source reconciliation of the 21 recovery items and eight retained source artifacts per docs/WIP_9_4_1_PHYSICAL_IDENTITY_MIGRATION.md, followed by a reviewed supplemental queue/source allowlist implementation. Existing producer and prefetch do not implement that contract. Production backup/drain and explicit DDL authorization remain outstanding. No next 25, no global redownload, no parsing.
 
+### Source identity review — S7 privilege blocker (2026-12-23)
+
+- Review branch `fix/wip941-v5-source-identity`, SHA `0efe422f2d247ac4cd19ffe06604f60ed993f99f`: operator reports 6/6 source resolver tests passed, in addition to previously accepted 24/24 V5 tests. Resolver candidate is not yet integrated.
+- Recovery evidence remains 11 matching legacy resolver pairs, 10 unresolved, 0 proven format changes, 0 proven locator changes. Eight retained artifacts previously verified. V5 keys are not yet populated. Restricted checkpoint `/home/sergey/wip941_v5_source_identity_review_manifest_20261223.json`, SHA-256 `3a16c9d04d7fd846026487e906924b850274196d6c1e935cc723c6b8a05f3087`.
+- S7 peer-authenticated read-only connection succeeds; operator reports no table-level SELECT on the four active/archive link tables. No new privilege, DDL, service change or HTTP request was performed. Do not repeat connection/permission probes, accepted tests or source reconciliation until the source-data authorization changes.
+- The operator/authorized S7 database administrator must approve either a restricted read-only export for the exact recovery sources or a scoped read-only access route for the relevant source columns. No authorization to grant privileges or bypass access restrictions follows from this WIP. Record the actual approved role/route and verify it only after a material change.
+- This access blocker does not invalidate accepted tests or justify restarting historical work. Production migration, supplemental dispatch and parsing remain unauthorized.
+
 ## Paused work
 
 - **WIP-9.4 — PAUSED / PARTIAL.** Parent restart plan and published components remain preserved. [Historical plan](WIP_9_4_CONTROLLED_RESTART_PLAN.md). The missing category-search implementation and whole-pipeline acceptance gates in that plan are superseded for WIP-9.4.1. Historical 2,196 mismatch, review cases, awarded selector fix and later-stage reconciliation are backlog, not stage-4 blockers.
