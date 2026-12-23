@@ -1,5 +1,9 @@
 # Construction Opportunity Intelligence — Agent Rules
 
+## Active development branch / Актуальная ветка
+
+The canonical working branch is `wip-8.4-live-cohort-pipeline`. `main` is a historical snapshot with a navigation notice, not the current implementation or operating authority. Before auditing or preparing a WIP, resolve the current remote HEAD of the working branch and explicitly read files with that ref or the verified SHA. Do not rely on default-branch search results for current project facts. Development checkout and publication follow the S13 operating rules; production deployment remains separately authorized. Never merge or switch branches on the server merely to satisfy this navigation rule. If the user changes the working branch, update the navigation notice on `main` and this authority together.
+
 ## Scope and authority
 - Work only on the task the user authorized. Do not resume stopped work without explicit authorization.
 - Before implementation, read `docs/CURRENT_WIP.md` and task-required documents. Do not start another WIP without user authorization.
@@ -40,3 +44,4 @@
 - A WIP investigates only directly affected modules and tables. Do not repeat full audits without a specific documented reason.
 - Use targeted queries for current quantitative values. Update affected documentation in the same WIP when source, database structure, services or architecture change.
 - Use registries as indexes; do not load all infrastructure documentation into context at once.
+

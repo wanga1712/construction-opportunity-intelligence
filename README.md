@@ -1,5 +1,9 @@
 # CRM Streamlit & Tender Documents Research
 
+## Active development branch / Актуальная ветка
+
+The canonical working branch is `wip-8.4-live-cohort-pipeline`. `main` is a historical snapshot with a navigation notice, not the current implementation or operating authority. Before auditing or preparing a WIP, resolve the current remote HEAD of the working branch and explicitly read files with that ref or the verified SHA. Do not rely on default-branch search results for current project facts. Development checkout and publication follow the S13 operating rules; production deployment remains separately authorized. Never merge or switch branches on the server merely to satisfy this navigation rule. If the user changes the working branch, update the navigation notice on `main` and this authority together.
+
 > **Canonical hosts, operators, SSH/DB/service identities and access rules:**
 > [docs/PROJECT_OPERATING_RULES.md](docs/PROJECT_OPERATING_RULES.md).
 > **Refactoring & launch plan:** [docs/REFACTORING_PLAN.md](docs/REFACTORING_PLAN.md) / [docs/CRM_V3_LAUNCH_ROADMAP.md](docs/CRM_V3_LAUNCH_ROADMAP.md).
@@ -290,3 +294,4 @@ python -m pytest tests/test_okpd_prior_learning.py tests/test_okpd_admission.py 
 # Запуск Streamlit на альтернативном dev-порту (теневой режим)
 streamlit run app.py --server.port 8503
 ```
+

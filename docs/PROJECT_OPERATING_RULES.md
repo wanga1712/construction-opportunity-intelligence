@@ -1,5 +1,9 @@
 # Project operating rules: identities and access
 
+## Active development branch / Актуальная ветка
+
+The canonical working branch is `wip-8.4-live-cohort-pipeline`. `main` is a historical snapshot with a navigation notice, not the current implementation or operating authority. Before auditing or preparing a WIP, resolve the current remote HEAD of the working branch and explicitly read files with that ref or the verified SHA. Do not rely on default-branch search results for current project facts. Development checkout and publication follow the S13 operating rules; production deployment remains separately authorized. Never merge or switch branches on the server merely to satisfy this navigation rule. If the user changes the working branch, update the navigation notice on `main` and this authority together.
+
 Статус: **единственный authoritative source** для project hosts, human
 operators, SSH identities, DB roles, service identities и deployment access.
 `AGENTS.md` требует прочитать этот файл до инфраструктурных операций. Другие
@@ -207,3 +211,4 @@ repository. Verify access from S13 using `git ls-remote origin` and a non-forced
 If repository authorization is pending, keep commits on S13, maintain a verified
 `git bundle`, and record `PUBLICATION_STATUS=PENDING_AUTHORIZATION`. Temporary
 GitHub CLI/OAuth authorization is not an approved persistent substitute.
+
