@@ -8,6 +8,7 @@ The canonical working branch is `wip-8.4-live-cohort-pipeline`. `main` is a hist
 - Work only on the task the user authorized. Do not resume stopped work without explicit authorization.
 - Before implementation, read the active section of `docs/CURRENT_WIP.md` and only task-required contracts. Do not start another WIP without user authorization.
 - Before infrastructure operations, read the applicable authority blocks specified in `docs/PROJECT_OPERATING_RULES.md`; use only approved access routes.
+- For S7 TenderMonitor source resolver access and the exact SELECT grant boundary, follow the canonical `S7 TenderMonitor — source resolver read-only route` block in `docs/PROJECT_OPERATING_RULES.md`; use only its verified administrator route.
 - If authorities conflict, preserve evidence and resolve the conflict before dependent changes; do not guess.
 
 ## Mandatory execution economy (WIP-AGENT-ECONOMY-01)

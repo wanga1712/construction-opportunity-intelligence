@@ -217,6 +217,8 @@ Feed only the contents of the prepared grant SQL below to this command. Verify o
 
 Prepared command file: `tender_documents_research/database_work/20261223_s7_source_links_select_grant.sql`. Execute only on S7 in `tender_monitor`, via that existing authorized administrator, passing the verified role as psql variable `reader_role`. Verify all four SELECT permissions from the original peer session once after commit. Record the actual role and confirmed route in this section and in the minimal local project instructions by reference; do not store credentials. If verification fails, report exact error, do not broaden grants automatically. Subsequent authorized read-only resolver diagnostics reuse the confirmed route without repeated access discovery.
 
+Confirmed 2026-12-23: the one-time capability check succeeded on S7 through the existing `ssh s7` route (`tender_monitor`, administrator `postgres`, four owned resolver tables). The prepared grant was executed as `sudo -n -u postgres psql` for the existing role `wanga`; one verification from the original reader session confirmed SELECT on all four resolver tables. Reuse this verified route for authorized read-only resolver queries; do not repeat capability discovery.
+
 ## Production service identity inventory
 
 Read-only inventory получен через `systemctl show` 2026-08-16. Пустой
