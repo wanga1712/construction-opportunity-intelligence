@@ -577,7 +577,7 @@ class Downloader:
                         duration_ms=duration_ms,
                         started_at=attempt_started_at,
                         finished_at=attempt_finished_at,
-0**identity,
+                        **identity,
                     )
                 continue
 
@@ -601,7 +601,7 @@ class Downloader:
                             duration_ms=duration_ms,
                             started_at=attempt_started_at,
                             finished_at=attempt_finished_at,
-0**identity,
+                            **identity,
                         )
                     try: local_path.unlink(missing_ok=True)
                     except Exception: pass
@@ -629,7 +629,7 @@ class Downloader:
                     duration_ms=duration_ms,
                     started_at=attempt_started_at,
                     finished_at=attempt_finished_at,
-0**identity,
+                    **identity,
                 )
             break
 
