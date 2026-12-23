@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import hashlib
+import json
 from pathlib import PurePath
 from dataclasses import dataclass
 from typing import Iterable, Any
@@ -90,6 +91,60 @@ class RoutingDecision:
     reason: str
 
 
+def normalize_stage4_recovery(plan: dict) -> dict:
+    """Canonical supplemental acquisition contract; contains no raw source URLs."""
+    def positive(value):
+        return type(value) is int and value > 0
+
+    def digest(value):
+        return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+    if not isinstance(plan, dict) or plan.get("version") != "STAGE4_RECOVERY_V1":
+        raise ValueError("invalid stage4 recovery version")
+    if not digest(plan.get("manifest_sha256")) or not positive(plan.get("original_queue_id")):
+        raise ValueError("recovery requires verified manifest and original queue")
+    acquire, retain = plan.get("acquire"), plan.get("retain")
+    if not isinstance(acquire, list) or not acquire or not isinstance(retain, list):
+        raise ValueError("recovery requires a nonempty acquisition list and retained references")
+    pairs, keys, source_ids = set(), set(), set()
+    for item in acquire:
+        if not isinstance(item, dict) or not positive(item.get("source_document_id")) or not digest(item.get("physical_download_key")):
+            raise ValueError("invalid V5 acquisition identity")
+        pair = (item["source_document_id"], item["physical_download_key"])
+        if pair in pairs or pair[1] in keys:
+            raise ValueError("duplicate V5 acquisition identity")
+        pairs.add(pair)
+        keys.add(pair[1])
+        source_ids.add(pair[0])
+    retained_ids = set()
+    clean_retained = []
+    for item in retain:
+        if (not isinstance(item, dict) or not positive(item.get("file_id"))
+                or not positive(item.get("source_document_id"))
+                or not digest(item.get("sha256"))
+                or not isinstance(item.get("pipeline_generation"), str)
+                or not item["pipeline_generation"]
+                or not isinstance(item.get("physical_download_key"), str)
+                or not item["physical_download_key"]):
+            raise ValueError("invalid retained artifact reference")
+        if item["file_id"] in retained_ids or item["source_document_id"] in source_ids:
+            raise ValueError("retained and acquisition sources overlap or repeat")
+        retained_ids.add(item["file_id"])
+        clean_retained.append({key: item[key] for key in
+            ("file_id","source_document_id","sha256","pipeline_generation","physical_download_key")})
+    return {"version": "STAGE4_RECOVERY_V1", "manifest_sha256": plan["manifest_sha256"],
+            "original_queue_id": plan["original_queue_id"],
+            "acquire": [{"source_document_id": sid, "physical_download_key": key}
+                        for sid, key in sorted(pairs)],
+            "retain": sorted(clean_retained, key=lambda item: item["file_id"])}
+
+
+def stage4_recovery_generation_hash(procurement_id: int, plan: dict) -> str:
+    payload = json.dumps([procurement_id, normalize_stage4_recovery(plan)],
+                         sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 class DocumentRouter:
     def detect(self, context: RoutingContext) -> RoutingDecision:
         title = (context.title or "").lower()
@@ -135,7 +190,7 @@ class DocumentRouter:
                 prioritized = dense + [item for item in prioritized if item not in dense]
         return prioritized[:limit] if limit and limit > 0 else prioritized
 
-    def select_target_links(self, links: list[Any], context: RoutingContext):
+    def select_target_links(self, links: list[Any], context: RoutingContext, *, recovery=None):
         """Return selected link tuples and an auditable pre-download plan.
 
         Preserve all positively identified documents, not merely top N.
@@ -212,7 +267,7 @@ class DocumentRouter:
                 "decision": "SELECTED" if take else "DEFERRED",
                 "reason": reason,
             })
-        return selected, {
+        plan = {
             "policy_version": TARGET_SELECTION_VERSION,
             "routing_mode": mode,
             "eligible_link_count": len(links),
@@ -224,6 +279,77 @@ class DocumentRouter:
                 for d in decisions),
             "decisions": decisions,
         }
+        if recovery is not None:
+            # The approved manifest is authoritative for acquisition scope.
+            # Pass ALL source-eligible links, not only the name-selected subset.
+            return self.select_recovery_links([row["link"] for row in rows], plan, recovery)
+        return selected, plan
+
+    def select_recovery_links(self, eligible: list[Any], selection: dict, recovery: dict):
+        """Select exact approved V5 identities from the source-eligible population.
+
+        Only NO_TARGET_NAME_SIGNAL may be overridden. Unsupported archive
+        formats and missing entries still fail closed; the upstream source
+        skip list is unchanged. No additions outside the manifest.
+        """
+        recovery = normalize_stage4_recovery(recovery)
+        wanted = {(x["source_document_id"], x["physical_download_key"])
+                  for x in recovery["acquire"]}
+        found = {}
+        rar_groups = {}
+        for item in eligible:
+            if len(item) < 4:
+                raise ValueError("live target selection lacks source identity")
+            pair = (item[2], item[3])
+            if pair in wanted:
+                if pair in found:
+                    raise ValueError("ambiguous recovery source identity")
+                found[pair] = item
+            group, entry = _archive_group(str(item[1] or ""))
+            if group and group.startswith("rar"):
+                rar_groups.setdefault(group, []).append((pair, entry, str(item[1] or "").lower()))
+        if set(found) != wanted:
+            raise ValueError("approved recovery identity missing from current eligible source links")
+        for members in rar_groups.values():
+            if any(pair in wanted for pair, _, _ in members):
+                if (not all(pair in wanted for pair, _, _ in members)
+                        or sum(entry for _, entry, _ in members) != 1
+                        or len({name for _, _, name in members}) != len(members)):
+                    raise ValueError("recovery RAR set is split or ambiguous")
+                # For numbered sets require a contiguous sequence; the existing router
+                # requires an entry but does not validate gaps between volume numbers.
+                numbers = []
+                for _, _, name in members:
+                    match = re.search(r"\.part(\d+)\.rar$|\.r(\d\d)$", name)
+                    if match:
+                        numbers.append(int(match.group(1) or match.group(2)))
+                if numbers:
+                    start = 1 if any(".part" in name and name.endswith(".rar") for _, _, name in members) else 0
+                    if sorted(numbers) != list(range(start, max(numbers) + 1)):
+                        raise ValueError("recovery RAR set has missing volume numbers")
+        decisions, proven = [], set()
+        for decision in selection["decisions"]:
+            item = dict(decision)
+            pair = (item["source_document_id"], item["physical_download_key"])
+            if pair in wanted:
+                if pair in proven:
+                    raise ValueError("duplicate recovery selection evidence")
+                if item["decision"] != "SELECTED" and item["reason"] != "NO_TARGET_NAME_SIGNAL":
+                    raise ValueError("approved recovery source blocked by non-name selection rule")
+                item["original_decision"] = item["decision"]
+                item["original_reason"] = item["reason"]
+                item.update(decision="SELECTED", reason="APPROVED_EXACT_RECOVERY")
+                proven.add(pair)
+            else:
+                item.update(decision="DEFERRED", reason="OUTSIDE_APPROVED_RECOVERY")
+            decisions.append(item)
+        if proven != wanted:
+            raise ValueError("recovery selection evidence incomplete")
+        result = dict(selection, selection_scope="EXACT_SUPPLEMENTAL_RECOVERY",
+                      selected_link_count=len(found),
+                      deferred_link_count=selection["eligible_link_count"] - len(found),
+                      review_required=False, stage4_recovery=recovery, decisions=decisions)
+        return [item for item in eligible if (item[2], item[3]) in wanted], result
 
     def _score_name(self, mode: str, raw_name: str) -> int:
         name = (raw_name or "").lower()

@@ -76,11 +76,18 @@ class S13V2QueueProducer:
 
     # ── public API ────────────────────────────────────────────────────────────
 
-    def enqueue_accepted_primary_download(self, row, assessment_id, projection):
+    def enqueue_accepted_primary_download(self, row, assessment_id, projection, *, recovery=None):
         """Append one category-independent DOWNLOAD_ONLY task for an accepted PRIMARY."""
         if projection.get("scope") != "primary_qualification.v2" or projection.get("accepted") is not True:
             raise ValueError("only an accepted primary_qualification.v2 result can enqueue downloads")
         procurement_id = int(row["id"])
+        recovery_hash = None
+        if recovery is not None:
+            from tender_documents_research.document_processor.document_routing import (
+                normalize_stage4_recovery, stage4_recovery_generation_hash,
+            )
+            recovery = normalize_stage4_recovery(recovery)
+            recovery_hash = stage4_recovery_generation_hash(procurement_id, recovery)
         medal = str(projection.get('final_preliminary_medal') or '').upper()
         # Ordinal dispatch rank, not a model/category score.
         priority = {'GOLD': 4, 'SILVER': 3, 'BRONZE': 2, 'WOOD': 1}.get(medal)
@@ -110,26 +117,64 @@ class S13V2QueueProducer:
                 # Transaction-scoped lock plus insert-only semantics prevent duplicate dispatch;
                 # existing or failed task rows are never reset or rewritten.
                 cur.execute("SELECT pg_advisory_xact_lock(%s, %s)", (941, procurement_id))
-                cur.execute("""SELECT id, status FROM document_processing_queue
-                    WHERE procurement_id=%s AND pipeline_generation='S13_V2_DOWNLOAD_ONLY'
-                    ORDER BY id DESC LIMIT 1""", (procurement_id,))
+                if recovery is None:
+                    cur.execute("""SELECT id, status FROM document_processing_queue
+                        WHERE procurement_id=%s AND pipeline_generation='S13_V2_DOWNLOAD_ONLY'
+                        ORDER BY id DESC LIMIT 1""", (procurement_id,))
+                else:
+                    cur.execute("""SELECT id, status FROM document_processing_queue
+                        WHERE procurement_id=%s AND pipeline_generation='S13_V2_DOWNLOAD_ONLY'
+                          AND research_generation_hash=%s
+                        ORDER BY id DESC LIMIT 1""", (procurement_id, recovery_hash))
                 existing = cur.fetchone()
                 if existing:
                     return {"action": "already_exists", "queue_id": existing["id"],
                             "status": existing["status"], "procurement_id": procurement_id}
+                if recovery is not None:
+                    cur.execute("""SELECT id FROM document_processing_queue
+                        WHERE id=%s AND procurement_id=%s
+                          AND pipeline_generation='S13_V2_DOWNLOAD_ONLY'
+                          AND research_action='DOWNLOAD_ONLY' AND status='COMPLETED'
+                          AND source_table=%s AND source_id IS NOT DISTINCT FROM %s
+                          AND contract_number IS NOT DISTINCT FROM %s
+                          AND NOT (COALESCE(category_context,'{}'::jsonb) ? 'stage4_recovery')""",
+                        (recovery["original_queue_id"], procurement_id, row["source_table"],
+                         row["source_id"], row.get("contract_number")))
+                    if cur.fetchone() is None:
+                        raise ValueError("original completed stage4 task not proven")
+                    cur.execute("""SELECT id FROM document_processing_queue
+                        WHERE procurement_id=%s AND pipeline_generation='S13_V2_DOWNLOAD_ONLY'
+                          AND (status IN ('PENDING','PROCESSING')
+                               OR COALESCE(category_context,'{}'::jsonb) ? 'stage4_recovery')
+                        LIMIT 1""", (procurement_id,))
+                    if cur.fetchone() is not None:
+                        raise ValueError("existing active or different supplemental task; do not replay")
+                    for retained in recovery["retain"]:
+                        cur.execute("""SELECT id FROM document_files
+                            WHERE id=%s AND procurement_id=%s
+                              AND canonical_source_document_id=%s
+                              AND physical_download_key=%s AND pipeline_generation=%s
+                              AND download_status='COMPLETED' AND local_path IS NOT NULL
+                              AND local_deleted_at IS NULL AND file_size_bytes>0""",
+                            (retained["file_id"],procurement_id,retained["source_document_id"],
+                             retained["physical_download_key"],retained["pipeline_generation"]))
+                        if cur.fetchone() is None:
+                            raise ValueError("retained artifact registry reference not proven")
+                context = {**context_admission_fields(admission),
+                           "primary_scope": "primary_qualification.v2",
+                           "primary_medal": medal, "download_only": True}
+                if recovery is not None:
+                    context["stage4_recovery"] = recovery
                 cur.execute("""INSERT INTO document_processing_queue
                     (procurement_id, source_table, source_id, contract_number,
                      assessment_id, category_codes, category_context,
                      candidate_level, candidate_score, research_action, research_depth,
-                     queue_lane, priority_score, status, pipeline_generation)
+                     queue_lane, priority_score, status, pipeline_generation, research_generation_hash)
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'DOWNLOAD_ONLY','normal',
-                            'open_active',%s,'PENDING','S13_V2_DOWNLOAD_ONLY') RETURNING id""",
+                            'open_active',%s,'PENDING','S13_V2_DOWNLOAD_ONLY',%s) RETURNING id""",
                     (procurement_id, row["source_table"], row["source_id"],
                      row.get("contract_number"), assessment_id, [],
-                     psycopg2.extras.Json({**context_admission_fields(admission),
-                                           "primary_scope": "primary_qualification.v2",
-                                           "primary_medal": medal,
-                                           "download_only": True}), medal, None, priority))
+                     psycopg2.extras.Json(context), medal, None, priority, recovery_hash))
                 result = cur.fetchone()
             doc.commit()
             return {"action": "inserted", "queue_id": result["id"],

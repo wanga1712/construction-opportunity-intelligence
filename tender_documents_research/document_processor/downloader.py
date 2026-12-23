@@ -98,7 +98,12 @@ class Downloader:
 
         self.state_repo = state_repo
         self.contract_locator = RegistryContractLocator(self.db, self.db_alias, self.logger)
-        self.links_loader = DocumentationLinksLoader(self.db, self.db_alias)
+        self.links_loader = DocumentationLinksLoader(
+            self.db, self.db_alias,
+            physical_identity_v5=(getattr(state_repo, 'pipeline_generation', None)
+                                  == 'S13_V5_PHYSICAL_IDENTITY'
+                                  and getattr(state_repo, 'strict_download_identity', False) is True),
+        )
         self.document_router = DocumentRouter()
         self.download_coordinator = DownloadCoordinator(self.db_alias)
 
@@ -168,10 +173,15 @@ class Downloader:
         )
         return prioritized
 
-    def plan_target_download(self, contract_reg_number: str, table_source: str):
+    def plan_target_download(self, contract_reg_number: str, table_source: str, *, recovery=None):
         """Read-only plan using the same resolver, skip list and router as stage 4."""
         links = self.get_links(contract_reg_number, table_source)
         context = self._load_routing_context(contract_reg_number, table_source)
+        if recovery is not None:
+            if (getattr(self.state_repo, 'pipeline_generation', None) != 'S13_V5_PHYSICAL_IDENTITY'
+                    or getattr(self.state_repo, 'strict_download_identity', False) is not True):
+                raise RuntimeError('supplemental acquisition requires strict V5 storage')
+            return self.document_router.select_target_links(links, context, recovery=recovery)
         return self.document_router.select_target_links(links, context)
 
     def _load_routing_context(self, contract_reg_number: str, table_source: str) -> RoutingContext:

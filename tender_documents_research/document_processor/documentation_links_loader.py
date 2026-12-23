@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
 from typing import Iterable, List, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -38,9 +40,10 @@ class SourceLinksRepository:
         table: source_type for source_type, table in LINK_TABLES.items()
     }
 
-    def __init__(self, db, db_alias: str):
+    def __init__(self, db, db_alias: str, *, physical_identity_v5: bool = False):
         self.db = db
         self.db_alias = db_alias
+        self.physical_identity_v5 = physical_identity_v5
 
     def resolve_links(self, identity: SourceProcurementIdentity) -> List[LinkRow]:
         source_type = str(identity.source_type or "").strip()
@@ -66,15 +69,19 @@ class SourceLinksRepository:
                 f"SOURCE_LINK_MAPPING_ERROR: {table}.contract_number lookup failed"
             ) from exc
 
-        import hashlib
         parsed: List[LinkRow] = []
         for row_id, value, file_name in rows:
             expanded = self._expand_link_value(value, file_name)
             for url, fname in expanded:
                 norm_url = self.normalize_url(url)
-                phys_key = hashlib.sha256(norm_url.encode('utf-8')).hexdigest()
+                if not norm_url:
+                    continue
+                phys_key = (self.v5_physical_key(table, row_id, url)
+                            if self.physical_identity_v5
+                            else hashlib.sha256(norm_url.encode('utf-8')).hexdigest())
                 parsed.append((url, fname, row_id, phys_key))
-        return self.dedupe_links(parsed)
+        return (self.dedupe_physical_links(parsed) if self.physical_identity_v5
+                else self.dedupe_links(parsed))
 
     def load_for_contract(
         self,
@@ -134,6 +141,41 @@ class SourceLinksRepository:
     @staticmethod
     def normalize_file_name(file_name: Optional[str]) -> str:
         return (file_name or "").strip().lower()
+
+    @classmethod
+    def v5_physical_key(cls, link_table: str, row_id: int, url: str) -> str:
+        """Stable source-row identity, with a locator discriminator for multi-link rows.
+
+        URL alone is never the physical key. The URL digest is not content proof.
+        """
+        if link_table not in cls.SOURCE_TYPES_BY_LINK_TABLE:
+            raise SourceLinkIdentityError("unsupported V5 source link table")
+        if not isinstance(row_id, int) or isinstance(row_id, bool) or row_id <= 0:
+            raise SourceLinkIdentityError("V5 source link requires a positive native row ID")
+        locator = cls.normalize_url(url)
+        if not locator:
+            raise SourceLinkIdentityError("V5 source link requires a nonempty locator")
+        material = json.dumps(
+            ["S13_V5_SOURCE_V1", link_table, row_id, locator],
+            ensure_ascii=False, separators=(",", ":")
+        )
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def dedupe_physical_links(cls, links: Iterable[LinkRow]) -> List[LinkRow]:
+        seen: dict[str, Tuple[Optional[int], str, str]] = {}
+        result: List[LinkRow] = []
+        for url, file_name, row_id, phys_key in links:
+            if not phys_key or row_id is None:
+                raise SourceLinkIdentityError("V5 source identity is incomplete")
+            evidence = (row_id, cls.normalize_url(url), cls.normalize_file_name(file_name))
+            if phys_key in seen:
+                if seen[phys_key] != evidence:
+                    raise SourceLinkIdentityError("conflicting V5 source identity metadata")
+                continue
+            seen[phys_key] = evidence
+            result.append((url, file_name, row_id, phys_key))
+        return result
 
     @classmethod
     def dedupe_links(cls, links: Iterable[LinkRow]) -> List[LinkRow]:

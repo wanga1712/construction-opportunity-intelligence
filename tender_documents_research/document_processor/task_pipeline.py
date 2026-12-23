@@ -88,6 +88,7 @@ class TaskPipeline:
         procurement_id: Optional[int] = None,
         source_id: Optional[int] = None,
         download_plan_callback=None,
+        recovery=None,
     ):
         self.logger.info(f"[{task_id}] Получение ссылок для {contract_reg_number}...")
         try:
@@ -97,8 +98,14 @@ class TaskPipeline:
                 print(f"[{task_id}] Registry: {link}", flush=True)
         except Exception:
             pass
+        if recovery is not None and download_plan_callback is None:
+            raise RuntimeError('supplemental acquisition requires live claim persistence')
         if download_plan_callback is not None:
-            links, plan = self.downloader.plan_target_download(contract_reg_number, table_source)
+            if recovery is not None:
+                links, plan = self.downloader.plan_target_download(
+                    contract_reg_number, table_source, recovery=recovery)
+            else:
+                links, plan = self.downloader.plan_target_download(contract_reg_number, table_source)
             # Persist the exact selection under the live claim BEFORE any HTTP.
             download_plan_callback(plan)
             if not links and plan['eligible_link_count']:
@@ -111,6 +118,8 @@ class TaskPipeline:
             raise NoDocumentLinksError(message)
         max_links = int(os.getenv("DOCUMENT_MAX_LINKS", "0") or 0)
         if max_links > 0:
+            if recovery is not None:
+                raise RuntimeError('supplemental acquisition forbids link truncation')
             links = links[:max_links]
         self.logger.info(f"[{task_id}] Найдено ссылок: {len(links)}, начинаем скачивание...")
         registry_label = self.resolve_registry_label(table_source)
