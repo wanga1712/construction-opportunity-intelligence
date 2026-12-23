@@ -1,7 +1,7 @@
 """Run with S13's test Python. SQL behavior is also checked on isolated PostgreSQL."""
 import os
 import unittest
-from unittest.mock import Mock
+from unittest.mock import MagicMock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -13,9 +13,8 @@ from tender_documents_research.document_processor.backends.physical_state_reposi
 class PhysicalWriteFenceTests(unittest.TestCase):
     def setUp(self):
         self.repo = PhysicalDownloadStateRepository({}, "TEST")
-        self.conn = Mock()
-        self.cur = self.conn.cursor.return_value.__enter__ = Mock()
-        self.cursor = self.cur.return_value
+        self.conn = MagicMock()
+        self.cursor = self.conn.cursor.return_value.__enter__.return_value
         self.cursor.rowcount = 1
         self.repo._conn = self.conn
 
