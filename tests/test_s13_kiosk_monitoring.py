@@ -1,0 +1,146 @@
+import sys
+import unittest
+import sqlite3
+import tempfile
+from unittest.mock import patch
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk"))
+import s13_kiosk_monitoring as monitor
+import s13_kiosk_wip92_metrics as metrics
+from s13_kiosk_wip92_metrics import _event_kind, _parse_stage_state
+
+TZ=ZoneInfo("Europe/Moscow")
+
+class MonitoringTests(unittest.TestCase):
+    def test_accumulated_stage_counts_keep_units_and_do_not_infer_category_or_product(self):
+        inv={"crm":{"total":31674},"sources":{
+          "admission":[{"state":"ELIGIBLE","unique_crm_ids":31674}],
+          "primary_v2":[{"state":"SUCCESS","unique_crm_ids":375}],
+          "document_queue":[{"state":"COMPLETED","unique_crm_ids":10690}],
+          "parse_results":[{"state":"COMPLETED","unique_crm_ids":10974}],
+          "confirmed_category_facts":[{"state":"ALL","unique_crm_ids":524}],
+          "category_search_completed":[{"state":"COMPLETED","unique_crm_ids":12}],
+          "commercial_projection":[{"state":"CURRENT","unique_crm_ids":44}],
+          "normalization":[{"state":"COMPLETED","unique_crm_ids":1078}],
+          "canonical_cards":[{"state":"EVIDENCE_FOUND","unique_crm_ids":44}],
+        }}
+        got=metrics._accumulated_stage_counts(inv)
+        self.assertEqual(got,{"sync":31674,"admission":31674,"primary":375,"download":10690,"parse":10974,"category":12,"normalization":1078,"crm":44})
+        self.assertEqual(inv["sources"]["confirmed_category_facts"][0]["unique_crm_ids"],524)
+        self.assertEqual(inv["sources"]["canonical_cards"][0]["unique_crm_ids"],44)
+    def test_download_only_completion_waits_for_parser(self):
+        self.assertEqual(_parse_stage_state("COMPLETED",0,"S13_V2_DOWNLOAD_ONLY",True),"WAITING")
+        self.assertEqual(_parse_stage_state("COMPLETED",2,"S13_V2_DOWNLOAD_ONLY",True),"DONE")
+        self.assertEqual(_parse_stage_state("COMPLETED",0,"LEGACY",True),"ERROR")
+        self.assertEqual(_parse_stage_state("FAILED",0,"S13_V2_DOWNLOAD_ONLY",True),"ERROR")
+    def test_workset_merge_includes_new_ids_and_latest_state(self):
+        merged=metrics._merge_stage_records([{"id":1,"stages":{"download":"WAITING"}},{"id":2,"stages":{"download":"DONE"}}],[{"id":1,"stages":{"download":"DONE"}},{"id":3,"stages":{"download":"WAITING"}}])
+        self.assertEqual({x["id"]:x["stages"]["download"] for x in merged},{1:"DONE",2:"DONE",3:"WAITING"})
+
+    def test_all_eight_stages_have_a_monitoring_classification(self):
+        self.assertEqual(set(monitor.STAGES),set(("sync","admission","primary","download","parse","category","normalization","crm")))
+        self.assertEqual(set(monitor.UNQUEUED),{"parse","crm"})
+    def test_base_schedule_counts(self):
+        weekday=[datetime(2026,12,16,h,m,tzinfo=TZ) for h in range(24) for m in (0,15,30,45) if monitor.is_base_snapshot_time(datetime(2026,12,16,h,m,tzinfo=TZ))]
+        weekend=[datetime(2026,12,19,h,m,tzinfo=TZ) for h in range(24) for m in (0,15,30,45) if monitor.is_base_snapshot_time(datetime(2026,12,19,h,m,tzinfo=TZ))]
+        self.assertEqual(len(weekday),10)
+        self.assertEqual(len(weekend),7)
+        self.assertFalse(monitor.in_monitor_window(datetime(2026,12,16,23,0,tzinfo=TZ)))
+        self.assertTrue(monitor.in_monitor_window(datetime(2026,12,16,22,45,tzinfo=TZ)))
+        self.assertTrue(monitor.is_base_snapshot_time(datetime(2026,12,16,0,0,tzinfo=TZ)))
+        self.assertTrue(monitor.is_base_snapshot_time(datetime(2026,12,19,0,0,tzinfo=TZ)))
+    def test_kiosk_renders_per_stage_freshness_from_saved_analytics(self):
+        html=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13_kiosk_main.html").read_text(encoding="utf-8")
+        self.assertIn("z.monitoring?.stages", html)
+        self.assertIn("last_successful_poll_at", html)
+        self.assertIn("cohortDate", html)
+        self.assertIn("dq.by_generation?.S13_V2_DOWNLOAD_ONLY", html)
+        self.assertIn("today.created?.jobs", html)
+        self.assertIn("today.completed?.jobs", html)
+        self.assertIn("Опрос: '+freshText", html)
+
+    def test_analytics_timer_keeps_full_snapshot_slots_and_15m_discovery(self):
+        unit=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13-kiosk-analytics-refresh.timer").read_text(encoding="utf-8")
+        self.assertIn("OnCalendar=Mon..Fri *-*-* 07..22:00/15", unit)
+        self.assertIn("OnCalendar=Sat,Sun *-*-* 10..22:00/15", unit)
+        self.assertIn("OnCalendar=*-*-* 00:00:00", unit)
+        self.assertIn("Persistent=false", unit)
+        self.assertIn("WakeSystem=false", unit)
+
+    def test_scoped_journal_records_not_received_to_done_once(self):
+        with tempfile.TemporaryDirectory() as td:
+            original=metrics.EVENT_DB
+            metrics.EVENT_DB=str(Path(td)/"events.sqlite3")
+            try:
+                baseline=[{"id":101,"law":"44-??","stages":{"parse":"NOT_RECEIVED"}}]
+                first,_=metrics._event_journal(baseline,"workset")
+                second,_=metrics._event_journal(baseline,"workset")
+                done=[{"id":101,"law":"44-??","stages":{"parse":"DONE"}}]
+                metrics._event_journal(done,"workset")
+                metrics._event_journal(done,"workset")
+                with sqlite3.connect(metrics.EVENT_DB) as db:
+                    kinds=db.execute("SELECT kind,count(DISTINCT procurement_id) FROM stage_event_scoped WHERE scope=? GROUP BY kind",("workset",)).fetchall()
+                    snapshots=db.execute("SELECT count(*),count(DISTINCT cohort_id) FROM stage_observation_snapshot WHERE scope=?",("workset",)).fetchone()
+                    members=db.execute("SELECT count(*) FROM stage_observation_member").fetchone()[0]
+                self.assertEqual({k:v for k,v in kinds},{"ARRIVAL_OBSERVED":1,"COMPLETION_OBSERVED":1})
+                self.assertNotEqual(first["observation_id"],second["observation_id"])
+                self.assertEqual(snapshots,(4,1))
+                self.assertEqual(members,4)
+                self.assertEqual(second["stage_counts"],{"parse":{"NOT_RECEIVED":1}})
+            finally:
+                metrics.EVENT_DB=original
+
+    def test_classifier_change_rebases_without_fabricated_transition(self):
+        with tempfile.TemporaryDirectory() as td:
+            original=metrics.EVENT_DB
+            metrics.EVENT_DB=str(Path(td)/"events.sqlite3")
+            try:
+                before=[{"id":202,"law":"223-??","stages":{"category":"WAITING"}}]
+                metrics._event_journal(before,"workset")
+                with sqlite3.connect(metrics.EVENT_DB) as db:
+                    db.execute("UPDATE stage_classifier_baseline SET version='old-classifier' WHERE scope='workset'")
+                changed=[{"id":202,"law":"223-??","stages":{"category":"DONE"}}]
+                rebased,_=metrics._event_journal(changed,"workset")
+                with sqlite3.connect(metrics.EVENT_DB) as db:
+                    count=db.execute("SELECT count(*) FROM stage_event_scoped WHERE scope='workset'").fetchone()[0]
+                self.assertEqual(count,0)
+                self.assertEqual(rebased["stages"]["category"],{"arrived_today":0,"completed_today":0})
+                running=[{"id":202,"law":"223-??","stages":{"category":"WAITING"}}]
+                metrics._event_journal(running,"workset")
+                with sqlite3.connect(metrics.EVENT_DB) as db:
+                    kinds={x[0]:x[1] for x in db.execute("SELECT kind,count(*) FROM stage_event_scoped WHERE scope='workset' GROUP BY kind")}
+                self.assertEqual(kinds,{"ARRIVAL_OBSERVED":1})
+            finally:
+                metrics.EVENT_DB=original
+
+    def test_arrival_and_completion_are_independent(self):
+        self.assertEqual(_event_kind("NOT_RECEIVED","DONE"),(True,True))
+        self.assertEqual(_event_kind("NOT_RECEIVED","WAITING"),(True,False))
+        self.assertEqual(_event_kind("RUNNING","DONE"),(False,True))
+        self.assertEqual(_event_kind("DONE","DONE"),(False,False))
+        self.assertEqual(_event_kind("DONE","WAITING"),(True,False))
+        self.assertEqual(_event_kind("SUCCESS","COMPLETED"),(False,False))
+
+    def test_full_snapshot_download_reuses_distinct_active_id_total(self):
+        with tempfile.TemporaryDirectory() as td:
+            original=monitor.EVENT_DB
+            monitor.EVENT_DB=str(Path(td)/"polls.sqlite3")
+            try:
+                def fake_rows(_db, sql, _timeout=8):
+                    if "date_trunc" in sql: return [["created","3","2"],["completed","2","1"]]
+                    if "GROUP BY pipeline_generation" in sql: return [["S13_V2_DOWNLOAD_ONLY","COMPLETED","2","2"]]
+                    return [["__TOTAL__","2","1"],["PENDING","1","1"],["RUNNING","1","1"]]
+                full={"documents_global":{"__ACTIVE_TOTAL__":{"jobs":2,"procurements":1},"PENDING":{"jobs":1,"procurements":1},"RUNNING":{"jobs":1,"procurements":1}}}
+                with patch.object(monitor,"_rows",side_effect=fake_rows):
+                    result=monitor.discover_and_poll(full)
+                self.assertEqual(result["stages"]["download"]["queue_jobs"],2)
+                self.assertEqual(result["stages"]["download"]["unique_crm_ids"],1)
+                self.assertEqual(result["stages"]["download"]["today"]["created"],{"jobs":3,"procurements":2})
+                self.assertEqual(result["stages"]["download"]["by_generation"]["S13_V2_DOWNLOAD_ONLY"]["COMPLETED"]["jobs"],2)
+            finally:
+                monitor.EVENT_DB=original
+
+if __name__=="__main__": unittest.main()

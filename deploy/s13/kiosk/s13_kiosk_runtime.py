@@ -6,6 +6,7 @@ import runpy
 import sys
 import threading
 import time
+import s13_kiosk_monitoring as monitoring
 from pathlib import Path
 from http.server import ThreadingHTTPServer
 
@@ -22,8 +23,9 @@ legacy = runpy.run_path(str(LEGACY), run_name="s13_dashboard_legacy")
 module_globals = legacy["snapshot"].__globals__
 module_globals["PAGE"] = PAGE_FILE.read_text(encoding="utf-8")
 original_snapshot = module_globals["snapshot"]
-_cache = {"at": 0.0, "value": None}
+_cache = {"at": 0.0, "value": monitoring.load_last_snapshot()}
 _lock = threading.Lock()
+_refresh_lock = threading.Lock()
 _cpu_previous = {}
 
 
@@ -50,12 +52,23 @@ def _per_core():
 
 
 def _snapshot():
-    data = original_snapshot()
+    # Keep browser refreshes on hardware-only functions. The legacy snapshot also
+    # queries opportunities, pipeline and CRM status, which belongs to the timer.
     started = time.monotonic()
+    data = {
+        "host": __import__("socket").gethostname(),
+        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "cpu": legacy["cpu_busy"](),
+        "temp": legacy["temp_c"](),
+        "mem": legacy["mem"](),
+        "gpu": legacy["gpu"](),
+        "disks": legacy["disks"](),
+    }
     with _lock:
-        if _cache["value"] is None or time.monotonic() - _cache["at"] >= REFRESH_SEC:
-            _cache["value"] = metrics.collect_metrics()
-            _cache["at"] = time.monotonic()
+        saved=monitoring.load_last_snapshot()
+        if saved is not None:
+            _cache["value"]=saved
+            _cache["at"]=time.monotonic()
         data["wip92"] = _cache["value"]
     data["kiosk_query_duration_ms"] = round((time.monotonic()-started)*1000)
     data["system_status"] = {"state": "АКТИВНО"}
@@ -76,14 +89,21 @@ module_globals["snapshot"] = _snapshot
 class KioskHandler(legacy["H"]):
     def do_GET(self):
         if self.path.split("?", 1)[0] == "/internal/refresh-analytics":
-            with _lock:
-                _cache["at"] = 0.0
-                _cache["value"] = None
-            metrics._CACHE.update({"at": 0, "data": None})
-            backlog_globals = getattr(metrics._recovery_backlog, "__globals__", {})
-            if isinstance(backlog_globals.get("_CACHE"), dict):
-                backlog_globals["_CACHE"].update({"at": 0, "data": None})
-            self.path = "/api/metrics"
+            if not _refresh_lock.acquire(blocking=False):
+                self.send_error(409,"analytics refresh already running"); return
+            try:
+                outcome=monitoring.run_scheduled_refresh(metrics)
+                saved=monitoring.load_last_snapshot()
+                if saved is not None:
+                    with _lock: _cache["value"]=saved; _cache["at"]=time.monotonic()
+                body=json.dumps(outcome,ensure_ascii=False).encode("utf-8")
+                self.send_response(200); self.send_header("Content-Type","application/json; charset=utf-8")
+                self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
+            except Exception as exc:
+                self.send_error(503,"analytics refresh failed: "+type(exc).__name__)
+            finally:
+                _refresh_lock.release()
+            return
         super().do_GET()
 
 legacy["cpu_busy"]()
