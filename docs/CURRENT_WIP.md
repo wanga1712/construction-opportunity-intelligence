@@ -50,6 +50,13 @@ Stage 4 is targeted document acquisition, not exhaustive download. The prior res
 - Kiosk correction commit `656ce0f` keeps the existing page geometry and separates Moscow-local daily arrivals/completions, accumulated stages, and DOWNLOAD_ONLY generation metrics. The kiosk changes are published; no service restart/deployment was performed as part of this publication.
 - Supplemental archive downloads remain unstarted. The next 25 procurements remain held until the 486664 legacy path collision is resolved and the physical-identity correction is accepted.
 
+### Physical identity migration integration — 2026-12-23
+
+- Reviewed and integrated candidate `f15677a41a3785a13172776b54c5cbc349accf51` into the canonical working branch. Preserved the pre-existing uncommitted kiosk, state-repository and downloader changes; the downloader overlap uses the tested conditional call (registered `file_id` for the strict adapter, physical key and source ID for the compatibility adapter).
+- The up/down SQL is prepared and passed isolated PostgreSQL tests reproducing the catalogued `document_files` uniqueness and dependent references. The test verifies unchanged historical IDs, file data, FK-linked results/matches and attempt references, and a fail-closed rollback. Direct legacy-key result writers have been changed to physical-key writes.
+- The 21-document recovery list is published. This is a migration-preparation state only: production migration is ready after the approved live-schema/owner preflight. Production DDL, service changes, downloads and parsing remain unauthorized and unperformed.
+- Final integrated revision validation: 12 targeted isolated PostgreSQL/write-fence tests, plus `py_compile` for the affected downloader and state adapters; production readiness remains gated only by the approved live-schema/owner preflight and separate production authorization.
+
 ## Paused work
 
 - **WIP-9.4 — PAUSED / PARTIAL.** Parent restart plan and published components remain preserved. [Historical plan](WIP_9_4_CONTROLLED_RESTART_PLAN.md). The missing category-search implementation and whole-pipeline acceptance gates in that plan are superseded for WIP-9.4.1. Historical 2,196 mismatch, review cases, awarded selector fix and later-stage reconciliation are backlog, not stage-4 blockers.

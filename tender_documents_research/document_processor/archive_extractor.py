@@ -1,6 +1,7 @@
+import hashlib
 import subprocess
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import List
 
 
@@ -117,34 +118,85 @@ class ArchiveExtractor:
         unrar найдёт автоматически если они лежат в той же папке."""
         extracted_before: set = set()
         try:
-            for p in dest_dir.iterdir():
-                if p.is_file():
-                    extracted_before.add(p.resolve())
+            extracted_before = {p.resolve() for p in dest_dir.rglob("*") if p.is_file()}
         except Exception:
             pass
         try:
-            cmd = ["unrar", "--extract", "--force", str(rar_path), str(dest_dir) + "/"]
+            # unrar uses the single-letter `x` command and `-o+` switch.
+            # The previous GNU-style long options are not valid for this CLI.
+            cmd = ["unrar", "x", "-o+", "-idq", str(rar_path), str(dest_dir) + "/"]
             result = subprocess.run(cmd, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            if result.returncode != 0 and result.stderr:
+            if result.returncode != 0:
                 self.logger.warning(f"unrar вернул ошибку для {rar_path.name}: {result.stderr[:200]}")
+                return []
         except Exception as e:
             self.logger.warning(f"unrar недоступен: {e}")
             return []
-        extracted: List[Path] = []
         try:
-            for p in dest_dir.iterdir():
-                try:
-                    if p.is_file() and p.resolve() not in extracted_before and p.suffix.lower() not in (".rar", ".r00", ".r01", ".r02", ".r03", ".r04", ".r05", ".r06", ".r07", ".r08", ".r09"):
-                        extracted.append(p)
-                except Exception:
-                    continue
+            extracted = sorted(
+                (p for p in dest_dir.rglob("*") if p.is_file() and p.resolve() not in extracted_before),
+                key=lambda p: p.as_posix(),
+            )
         except Exception:
-            pass
+            extracted = []
         # Do not delete the canonical durable source archive here.
         return extracted
 
-    def extract_recursive(self, archive_path: Path, dest_dir: Path, depth: int = 0) -> List[Path]:
+    def _extract_isolated(self, archive_path: Path, dest_dir: Path, depth: int) -> List[Path]:
+        """Strict stage-4 extraction: namespace every inner archive separately.
+
+        Never silently accept a partial ZIP or duplicate member path. Native
+        GSFX files are ordinary leaf documents, not generic ZIP archives.
+        """
+        if depth > 3:
+            raise ValueError(f"archive nesting limit exceeded: {archive_path}")
+        member_dir = dest_dir / "members"
+        member_dir.mkdir(parents=True, exist_ok=True)
+        if self._is_zip(archive_path):
+            raw = []
+            names = set()
+            with zipfile.ZipFile(archive_path) as zf:
+                for member in zf.infolist():
+                    name = PurePosixPath(member.filename)
+                    if (name.is_absolute() or ".." in name.parts
+                            or "\\" in member.filename or not name.parts):
+                        raise ValueError(f"unsafe ZIP member: {member.filename}")
+                    normalized = name.as_posix()
+                    if normalized in names:
+                        raise ValueError(f"duplicate ZIP member: {member.filename}")
+                    names.add(normalized)
+                    target = member_dir / normalized
+                    target.resolve().relative_to(member_dir.resolve())
+                    path = Path(zf.extract(member, path=member_dir))
+                    if not member.is_dir():
+                        if not path.is_file():
+                            raise ValueError(f"missing ZIP member: {member.filename}")
+                        raw.append(path)
+        elif self._is_rar_entry_point(archive_path):
+            # Existing RAR implementation is retained; a real multipart RAR
+            # acceptance fixture is still required on S13.
+            raw = self._extract_rar_and_collect(archive_path, member_dir)
+        else:
+            return [archive_path]
+        if not raw:
+            raise ValueError(f"empty or failed archive extraction: {archive_path}")
+
+        result = []
+        for path in raw:
+            if self.is_archive(path):
+                relative = path.relative_to(member_dir).as_posix()
+                token = hashlib.sha256(relative.encode("utf-8")).hexdigest()
+                result.extend(self._extract_isolated(
+                    path, dest_dir / "nested" / token, depth + 1))
+            else:
+                result.append(path)
+        return result
+
+    def extract_recursive(self, archive_path: Path, dest_dir: Path, depth: int = 0,
+                          *, isolate_nested: bool = False) -> List[Path]:
         """Рекурсивное извлечение архивов (ZIP, RAR). Архивы внутри архивов тоже распаковываются."""
+        if isolate_nested:
+            return self._extract_isolated(archive_path, dest_dir, depth)
         MAX_DEPTH = 3
         if depth > MAX_DEPTH:
             self.logger.warning(f"Достигнут лимит глубины вложенности архивов ({MAX_DEPTH}): {archive_path.name}")

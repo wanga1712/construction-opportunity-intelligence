@@ -1,5 +1,6 @@
 import os
 import hashlib
+import zipfile
 import re
 import shutil
 import time
@@ -341,31 +342,45 @@ class Downloader:
         extracted_paths: List[Path] = []
         for f in raw_files:
             canonical_id, phys_key, u_hash, parent_url = file_identity_map.get(str(f), (None, None, None, None))
+            parent_identity = {}
+            strict_identity = getattr(self.state_repo, "strict_download_identity", False) is True
             if self.archive_extractor.is_archive(f):
+                if strict_identity and tender_id is not None and table_source:
+                    parent_identity = {"file_id": self.state_repo.ensure_download_file(
+                        task_id, tender_id, table_source, parent_url, u_hash, f.name,
+                        source_id=resolved_source_id, canonical_source_document_id=canonical_id,
+                        physical_download_key=phys_key)}
                 extraction_dir = f.parent / "extracted"
                 extraction_dir.mkdir(parents=True, exist_ok=True)
-                extracted = self.archive_extractor.extract_recursive(f, extraction_dir)
+                try:
+                    extracted = self.archive_extractor.extract_recursive(
+                        f, extraction_dir, **({"isolate_nested": True} if strict_identity else {}))
+                except (ValueError, OSError, zipfile.BadZipFile) as exc:
+                    self.logger.error(f"[{task_id}] Archive extraction failed: {f.name}: {exc}")
+                    extracted = []
                 if extracted:
                     extracted_paths.extend(extracted)
                     files.extend(extracted)
                     self.logger.info(f"[{task_id}] Распаковано из {f.name}: {len(extracted)} файлов")
                     if tender_id is not None and table_source and self.state_repo:
                         self.state_repo.finalize_download_status(
-                            tender_id, table_source, f.name, u_hash, True, None, local_path=f
+                            tender_id, table_source, f.name, u_hash, True, None, local_path=f, **parent_identity
                         )
                         # Записываем mapping для каждого распакованного из архива файла
                         for child in extracted:
                             child_hash = self._child_url_hash(u_hash, child, task_dir)
                             child_physical_key = hashlib.sha256(
                                 f"{phys_key or u_hash}\0{child_hash}".encode("utf-8")).hexdigest()
-                            self.state_repo.ensure_download_file(
+                            child_id = self.state_repo.ensure_download_file(
                                 task_id, tender_id, table_source, url=parent_url, url_hash=child_hash, file_name=child.name,
                                 source_id=resolved_source_id,
                                 canonical_source_document_id=None,
                                 physical_download_key=child_physical_key
                             )
+                            child_identity = {"file_id": child_id} if strict_identity else {}
                             self.state_repo.finalize_download_status(
-                                tender_id, table_source, child.name, child_hash, True, None, local_path=child
+                                tender_id, table_source, child.name, child_hash, True, None, local_path=child,
+                                **child_identity
                             )
                 else:
                     error_message = f"archive extraction failed: {f.name}"
@@ -384,6 +399,7 @@ class Downloader:
                             u_hash,
                             False,
                             error_message,
+                            **parent_identity,
                         )
             elif self._is_rar_part(f):
                 # Части многотомного RAR (.r01, .r02, ...) — пропускаем,
@@ -457,13 +473,19 @@ class Downloader:
         import hashlib
         url_hash = hashlib.sha256(url.encode('utf-8')).hexdigest()
 
+        identity = {}
+        strict_identity = getattr(self.state_repo, "strict_download_identity", False) is True
         if tender_id is not None and table_source and self.state_repo:
-            self.state_repo.ensure_download_file(
+            registered_id = self.state_repo.ensure_download_file(
                 task_id, tender_id, table_source, url, url_hash, safe_predicted, source_id=source_id,
                 canonical_source_document_id=canonical_source_document_id,
                 physical_download_key=physical_download_key
             )
-            status_row = self.state_repo.get_file_status(tender_id, table_source, safe_predicted, url_hash)
+            if strict_identity:
+                identity = {"file_id": registered_id}
+                status_row = self.state_repo.get_file_status(tender_id, table_source, safe_predicted, url_hash, **identity)
+            else:
+                status_row = self.state_repo.get_file_status(tender_id, table_source, safe_predicted, url_hash, physical_download_key, source_id)
             current_status = status_row[0] if status_row else None
 
             # S13_V2 uses UPPERCASE, Legacy uses lowercase for processing. Normalize here for checks.
@@ -473,7 +495,7 @@ class Downloader:
                     f"[{task_id}] Файл в processing (возможно завис) — перескачиваю: {safe_predicted}"
                 )
                 self.state_repo.mark_file_status(
-                    tender_id, table_source, safe_predicted, url_hash, current_status
+                    tender_id, table_source, safe_predicted, url_hash, current_status, **identity
                 )
             if check_status == "COMPLETED":
                 if os.getenv("REPROCESS_COMPLETED") != "1":
@@ -481,7 +503,7 @@ class Downloader:
                     physical_matches = (
                         len(status_row) < 3
                         or status_row[2] == physical_download_key
-                        or (len(status_row) >= 5 and canonical_source_document_id is not None
+                        or (not strict_identity and len(status_row) >= 5 and canonical_source_document_id is not None
                             and status_row[4] == canonical_source_document_id)
                     )
                     path_unambiguous = len(status_row) < 4 or not status_row[3]
@@ -494,6 +516,10 @@ class Downloader:
                             if target_path.resolve() != keyed_path.resolve():
                                 shutil.copy2(target_path, keyed_path)
                             target_path = keyed_path
+                        if strict_identity:
+                            self.state_repo.finalize_download_status(
+                                tender_id, table_source, safe_predicted, url_hash, True, None,
+                                local_path=target_path, **identity)
                         self.logger.info(f"[{task_id}] Пропускаю файл (уже обработан и есть локально): {safe_predicted}")
                         self.state_repo.record_download_attempt(
                             task_id,
@@ -504,6 +530,7 @@ class Downloader:
                             "SKIPPED",
                             bytes_received=target_path.stat().st_size,
                             duration_ms=0,
+                            **identity,
                         )
                         return [target_path], None, canonical_source_document_id, physical_download_key, url_hash
                     if self._is_reusable_local_path(target_path) and not path_unambiguous:
@@ -518,17 +545,17 @@ class Downloader:
                         self.logger.warning(
                             f"[{task_id}] S13 durable file is outside approved storage root; re-downloading: {target_path}"
                         )
-                        self.state_repo.mark_file_status(tender_id, table_source, safe_predicted, url_hash, "PENDING")
+                        self.state_repo.mark_file_status(tender_id, table_source, safe_predicted, url_hash, "PENDING", **identity)
                     else:
                         self.logger.info(f"[{task_id}] Файл в статусе COMPLETED, но локально отсутствует — перескачиваю: {safe_predicted}")
                 else:
                     self.logger.info(f"[{task_id}] Файл обработан ранее, но разрешён REPROCESS_COMPLETED=1 — перезапускаю: {safe_predicted}")
-                    self.state_repo.mark_file_status(tender_id, table_source, safe_predicted, url_hash, current_status)
+                    self.state_repo.mark_file_status(tender_id, table_source, safe_predicted, url_hash, current_status, **identity)
             elif check_status == "PENDING_RESUME":
                 self.logger.info(
                     f"[{task_id}] Повторное скачивание файла pending_resume: {safe_predicted}"
                 )
-                self.state_repo.mark_file_status(tender_id, table_source, safe_predicted, url_hash, current_status)
+                self.state_repo.mark_file_status(tender_id, table_source, safe_predicted, url_hash, current_status, **identity)
 
         ok_file: Optional[Path] = None
         is_rar_part = self._is_rar_part(Path(safe_predicted))
@@ -558,6 +585,7 @@ class Downloader:
                         duration_ms=duration_ms,
                         started_at=attempt_started_at,
                         finished_at=attempt_finished_at,
+                        **identity,
                     )
                 continue
 
@@ -581,6 +609,7 @@ class Downloader:
                             duration_ms=duration_ms,
                             started_at=attempt_started_at,
                             finished_at=attempt_finished_at,
+                            **identity,
                         )
                     try: local_path.unlink(missing_ok=True)
                     except Exception: pass
@@ -608,13 +637,14 @@ class Downloader:
                     duration_ms=duration_ms,
                     started_at=attempt_started_at,
                     finished_at=attempt_finished_at,
+                    **identity,
                 )
             break
 
         if not ok_file:
             self.logger.warning(f"[{task_id}] Не удалось получить валидный файл по ссылке: {url}")
             if tender_id is not None and table_source and self.state_repo:
-                self.state_repo.finalize_download_status(tender_id, table_source, safe_predicted, url_hash, False, "download/validate failed")
+                self.state_repo.finalize_download_status(tender_id, table_source, safe_predicted, url_hash, False, "download/validate failed", **identity)
             
             failure = DownloadFailure(
                 source_link_id=None,
@@ -629,7 +659,7 @@ class Downloader:
 
         if tender_id is not None and table_source and self.state_repo:
             self.state_repo.finalize_download_status(
-                tender_id, table_source, safe_predicted, url_hash, True, None, ok_file
+                tender_id, table_source, safe_predicted, url_hash, True, None, ok_file, **identity
             )
 
         # Возвращаем файл как есть — распаковка будет в download_and_extract

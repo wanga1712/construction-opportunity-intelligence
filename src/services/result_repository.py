@@ -29,6 +29,7 @@ class FileRecord:
         "queue_id", "procurement_id", "source_table", "source_id",
         "url", "url_hash", "file_name", "local_path",
         "file_size_bytes", "content_type", "worker_id",
+        "canonical_source_document_id", "physical_download_key",
     )
     def __init__(self, **kw):
         for k, v in kw.items():
@@ -185,29 +186,37 @@ class S13V2ResultRepository(ResultRepository):
     # ── files ────────────────────────────────────────────────────────────────
 
     def persist_file(self, rec: FileRecord) -> int:
-        sql = """
-            INSERT INTO document_files
-                (queue_id, procurement_id, source_table, source_id,
-                 url, url_hash, file_name, worker_id,
-                 download_status, pipeline_generation)
-            VALUES (%s,%s,%s,%s, %s,%s,%s,%s, 'PENDING','S13_V2')
-            ON CONFLICT (url_hash, pipeline_generation)
-            DO UPDATE SET queue_id=EXCLUDED.queue_id,
-                          procurement_id=EXCLUDED.procurement_id
-            RETURNING id
-        """
-        with self._cur() as cur:
-            cur.execute(sql, (
-                rec.queue_id, rec.procurement_id,
-                getattr(rec, 'source_table', None),
-                getattr(rec, 'source_id', None),
-                rec.url, rec.url_hash,
-                getattr(rec, 'file_name', None),
-                getattr(rec, 'worker_id', None),
-            ))
-            row = cur.fetchone()
-        self._commit()
-        return row['id']
+        physical_key = getattr(rec, 'physical_download_key', None)
+        canonical_id = getattr(rec, 'canonical_source_document_id', None)
+        if rec.procurement_id is None or not physical_key:
+            raise ValueError("procurement_id and physical_download_key are required")
+        lock_key = f"stage4:{PIPELINE_S13V2}:{rec.procurement_id}:{physical_key}"
+        conn = self._get_conn()
+        try:
+            with self._cur() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (lock_key,))
+                cur.execute("""SELECT id,canonical_source_document_id FROM document_files
+                    WHERE procurement_id=%s AND pipeline_generation=%s AND physical_download_key=%s FOR UPDATE""",
+                    (rec.procurement_id,PIPELINE_S13V2,physical_key))
+                row=cur.fetchone()
+                if row:
+                    if row['canonical_source_document_id'] is not None and canonical_id is not None and row['canonical_source_document_id'] != canonical_id:
+                        raise ValueError("physical key conflicts with canonical source document")
+                    file_id=row['id']
+                else:
+                    cur.execute("""INSERT INTO document_files
+                        (queue_id,procurement_id,source_table,source_id,url,url_hash,file_name,worker_id,
+                         download_status,pipeline_generation,canonical_source_document_id,physical_download_key)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'PENDING',%s,%s,%s) RETURNING id""",
+                        (rec.queue_id,rec.procurement_id,getattr(rec,'source_table',None),
+                         getattr(rec,'source_id',None),rec.url,rec.url_hash,getattr(rec,'file_name',None),
+                         getattr(rec,'worker_id',None),PIPELINE_S13V2,canonical_id,physical_key))
+                    file_id=cur.fetchone()['id']
+            self._commit()
+            return file_id
+        except Exception:
+            conn.rollback()
+            raise
 
     def update_file_downloaded(self, file_id: int, local_path: str,
                                size_bytes: int, content_type: str) -> None:
