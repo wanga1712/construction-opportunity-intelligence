@@ -159,6 +159,32 @@ Use this same approved route for scoped catalog queries and read-only aggregate 
 
 **DDL remains a separate gate.** The actual owner `doc_worker` is recorded above; confirm separately that the existing approved PostgreSQL admin mechanism supports the exact migration operation. No document DB DDL route is asserted as runtime-verified by this documentation change. Before any production migration, obtain explicit user authorization for the reviewed SQL/revision, verify the permitted execution route, writer-stop/drain readiness, backup and rollback. Do not treat read-only route approval as permission to migrate or stop services. If an administrative route is not confirmed, use `IDENTITY_AUTHORITY_MISSING` for DDL only; continue independent authorized read-only work.
 
+### S7 TenderMonitor — source resolver read-only route (2026-12-23)
+
+The infrastructure registry `hosts/s7/AGENTS.md`, `hosts/s7/DATABASE_REGISTRY.md` and `hosts/s7/docs/databases/S7_POSTGRESQL_CATALOG_INDEX.md` record the existing `ssh s7` alias and peer-authenticated catalog access on 2026-12-21. The earlier SYSTEM_INVENTORY statement that the PostgreSQL client was not usable is not evidence of current access. Catalog access is confirmed by that dated record; SELECT permission on application tables and the current session are not yet confirmed.
+
+For the authorized source-resolver reconciliation, use the existing S7 SSH client configuration and local peer authentication. Do not attempt to read root-only runtime environment files on S13 or S7. No new account, password, SSH key, privilege, sudo rule or network route is required or authorized by this document.
+
+From the existing client, connect with `ssh s7`. On S7, probe once using the current approved OS identity (no guessed PostgreSQL username):
+
+```bash
+psql -X -w -v ON_ERROR_STOP=1 -d tender_monitor <<'SQL'
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '30s';
+SELECT current_database(), current_user, current_setting('transaction_read_only');
+SELECT rel, has_table_privilege(current_user, rel, 'SELECT') AS can_select
+FROM (VALUES ('public.links_documentation_44_fz'),
+             ('public.links_documentation_223_fz'),
+             ('public.links_documentation_44_fz_archive'),
+             ('public.links_documentation_223_fz_archive')) AS t(rel);
+ROLLBACK;
+SQL
+```
+
+If the relevant table SELECT privilege is confirmed, use the same route with explicit READ ONLY transactions, bounded predicates and the resolver's source family and contract number. The 2026-12-21 S7 tender_monitor catalog records the active link-table columns `id`, `contract_id`, `contract_number`, `document_links`, `file_name`; corresponding archive tables also have `archived_at` and `archived_reason`. No physical_download_key column exists in these source tables; V5 keys are calculated in the reviewed application code. Archive metadata may be checked only for the exact unresolved IDs if access permits. Never infer identity by filename or bare source ID alone.
+
+For WIP-9.4.1, use only the 21 recovery items from the restricted manifest and the accepted V5 resolver code; process exact source rows programmatically, keep raw URLs in restricted machine-readable evidence only, and report counts/hashes and blockers under ECONOMY-02. Retain all old key evidence. Do not fetch source URLs over HTTP, change S7 data or services, or rerun the full catalog audit. If peer authentication or needed SELECT permissions fail, report the actual sanitized error and stop the affected operation; do not bypass permissions. No S7 DDL or sudo route is authorized by this block.
+
 ## Production service identity inventory
 
 Read-only inventory получен через `systemctl show` 2026-08-16. Пустой
@@ -206,7 +232,7 @@ Read `AGENTS.md` once per task. Before infrastructure access read the common ide
 
 | Operation | Additional mandatory block |
 |---|---|
-| Database read/write | Canonical databases and technical roles; for S13 document DB read-only checks, Document intelligence — approved read-only preflight route |
+| Database read/write | Canonical databases and technical roles; S13 document DB: approved read-only preflight route; S7 source resolver: S7 TenderMonitor — source resolver read-only route |
 | DDL or ownership | Ownership and DDL authority; relevant live schema and rollback |
 | Service/deployment | Production service identity inventory; affected service configuration and explicit WIP authorization |
 | PRIMARY inference/configuration | PRIMARY Gonka runtime configuration; explicit inference authorization |
