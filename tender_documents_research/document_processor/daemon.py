@@ -619,11 +619,13 @@ class DocumentProcessorDaemon:
         status, error, file_count = "FAILED", None, 0
         download_metrics = None
         try:
+            recovery = task.get("stage4_recovery")
+            recovery_kwargs = {"recovery": recovery} if recovery is not None else {}
             batch = self.pipeline.prefetch_task(
                 task_id, task.get("contract_number") or "", task["source_table"],
                 procurement_id=task["procurement_id"], source_id=task.get("source_id"),
                 download_plan_callback=lambda plan: self.s13_backend.queue.record_download_selection(
-                    task_id, token, plan))
+                    task_id, token, plan), **recovery_kwargs)
             file_count = len(batch.files)
             download_metrics = getattr(batch, "metrics", None)
             if batch.failed_count:
@@ -631,6 +633,11 @@ class DocumentProcessorDaemon:
                     f"{getattr(f, 'error_class', 'UNKNOWN')}:{getattr(f, 'error_message', None) or 'download failed'}"
                     for f in batch.failures)
                 error = f"DOWNLOAD_FAILED: files={file_count}; failed={batch.failed_count}; {reasons}"
+            elif recovery is not None and (
+                    batch.attempted_count != len(recovery["acquire"])
+                    or not download_metrics
+                    or download_metrics.get("source_downloaded_documents") != len(recovery["acquire"])):
+                error = "DOWNLOAD_FAILED: exact supplemental acquisition count mismatch"
             elif not file_count:
                 error = "DOWNLOAD_FAILED: no usable files returned"
             elif any(not Path(path).is_file() or Path(path).stat().st_size <= 0 for path in batch.files):

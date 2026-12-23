@@ -7,6 +7,7 @@ Defines the QueueRepository interface and its implementations:
 """
 import abc
 import os
+import re
 import uuid
 from typing import Any, Dict, List, Optional, Sequence
 import psycopg2
@@ -289,6 +290,16 @@ class S13V2QueueRepository(QueueRepository):
                 raise RuntimeError('invalid DOWNLOAD_ONLY_PROCUREMENT_IDS') from exc
             lane_filter += ' AND q.procurement_id=ANY(%s::bigint[])'
             lane_params = list(lane_params) + [ids]
+        # Supplemental work is invisible to normal workers. A recovery worker
+        # claims only the operator-approved manifest; no implicit fallback.
+        recovery_sha = os.getenv('DOWNLOAD_ONLY_RECOVERY_MANIFEST_SHA256')
+        if recovery_sha is None:
+            lane_filter += " AND NOT (COALESCE(q.category_context,'{}'::jsonb) ? 'stage4_recovery')"
+        else:
+            if re.fullmatch(r"[0-9a-f]{64}", recovery_sha) is None:
+                raise RuntimeError("invalid DOWNLOAD_ONLY_RECOVERY_MANIFEST_SHA256")
+            lane_filter += " AND q.category_context->'stage4_recovery'->>'manifest_sha256'=%s"
+            lane_params = list(lane_params) + [recovery_sha]
         token = uuid.uuid4().hex
         conn = self._get_conn()
         try:
@@ -311,7 +322,8 @@ class S13V2QueueRepository(QueueRepository):
                      )
                     RETURNING id, procurement_id, source_table, source_id,
                               contract_number, queue_lane, pipeline_generation,
-                              research_action, research_depth, category_codes, claim_token
+                              research_action, research_depth, category_codes, claim_token,
+                              category_context->'stage4_recovery' AS stage4_recovery
                 """, [worker_id, token, PIPELINE_DOWNLOAD_ONLY] + lane_params)
                 rows = cur.fetchall()
             conn.commit()
@@ -390,11 +402,15 @@ class S13V2QueueRepository(QueueRepository):
                                'files_reported_downloaded',%s,'successful_file_count',a.successful_file_count,
                                'reused_attempt_count',a.reused_attempts,'failed_attempt_count',a.failed_attempts,
                                'bytes_downloaded',a.bytes_downloaded,'bytes_received_reported',a.bytes_received_reported) || %s::jsonb)
+                             || CASE WHEN q.category_context ? 'stage4_recovery'
+                                     THEN jsonb_build_object('documents_ready_for_parsing',false,
+                                                             'recovery_acquisition_complete',%s='COMPLETED')
+                                     ELSE '{}'::jsonb END
                       FROM a
                      WHERE q.id=%s AND q.pipeline_generation=%s
                        AND q.research_action='DOWNLOAD_ONLY' AND q.status='PROCESSING'
                        AND q.claim_token=%s
-                """, (task_id,status,error[:2000] if error else None,metadata,int(file_count),metric_counts,
+                """, (task_id,status,error[:2000] if error else None,metadata,int(file_count),metric_counts,status,
                       task_id,PIPELINE_DOWNLOAD_ONLY,claim_token))
                 if cur.rowcount != 1:
                     raise RuntimeError(f"DOWNLOAD_ONLY claim lost: {task_id}")

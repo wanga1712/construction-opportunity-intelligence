@@ -98,7 +98,12 @@ class Downloader:
 
         self.state_repo = state_repo
         self.contract_locator = RegistryContractLocator(self.db, self.db_alias, self.logger)
-        self.links_loader = DocumentationLinksLoader(self.db, self.db_alias)
+        self.links_loader = DocumentationLinksLoader(
+            self.db, self.db_alias,
+            physical_identity_v5=(getattr(state_repo, 'pipeline_generation', None)
+                                  == 'S13_V5_PHYSICAL_IDENTITY'
+                                  and getattr(state_repo, 'strict_download_identity', False) is True),
+        )
         self.document_router = DocumentRouter()
         self.download_coordinator = DownloadCoordinator(self.db_alias)
 
