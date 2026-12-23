@@ -17,6 +17,7 @@ from typing import Optional
 
 from .queue_repository import QueueRepository, S13V2QueueRepository, LegacyQueueRepository, PIPELINE_DOWNLOAD_ONLY
 from .state_repository import ProcessingStateRepository, LegacyStateRepository, S13V2StateRepository
+from .physical_state_repository import PhysicalDownloadStateRepository
 
 
 @dataclass
@@ -42,7 +43,8 @@ def create_processing_backend(backend_name: str, db=None) -> ProcessingBackend:
         
         from .s13_results import S13V2ResultStore
         result_store = S13V2ResultStore(dsn, pipeline_generation=gen)
-        state_repo = S13V2StateRepository(dsn, pipeline_generation=gen)
+        state_cls = PhysicalDownloadStateRepository if download_only else S13V2StateRepository
+        state_repo = state_cls(dsn, pipeline_generation=gen)
         
         _verify_s13_connection(queue_repo)
         return ProcessingBackend(queue=queue_repo, results=result_store, state=state_repo)
