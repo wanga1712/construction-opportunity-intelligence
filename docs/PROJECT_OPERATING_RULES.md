@@ -183,11 +183,37 @@ SQL
 
 If the relevant table SELECT privilege is confirmed, use the same route with explicit READ ONLY transactions, bounded predicates and the resolver's source family and contract number. The 2026-12-21 S7 tender_monitor catalog records the active link-table columns `id`, `contract_id`, `contract_number`, `document_links`, `file_name`; corresponding archive tables also have `archived_at` and `archived_reason`. No physical_download_key column exists in these source tables; V5 keys are calculated in the reviewed application code. Archive metadata may be checked only for the exact unresolved IDs if access permits. Never infer identity by filename or bare source ID alone.
 
-For WIP-9.4.1, use only the 21 recovery items from the restricted manifest and the accepted V5 resolver code; process exact source rows programmatically, keep raw URLs in restricted machine-readable evidence only, and report counts/hashes and blockers under ECONOMY-02. Retain all old key evidence. Do not fetch source URLs over HTTP, change S7 data or services, or rerun the full catalog audit. If peer authentication or needed SELECT permissions fail, report the actual sanitized error and stop the affected operation; do not bypass permissions. No S7 schema DDL or new sudo route is authorized by this block. The specific SELECT grant below is the sole privilege-change exception.
+For WIP-9.4.1, use only the 21 recovery items from the restricted manifest and the accepted V5 resolver code; process exact source rows programmatically, keep raw URLs in restricted machine-readable evidence only, and report counts/hashes and blockers under ECONOMY-02. Retain all old key evidence. Do not fetch source URLs over HTTP, change S7 data or services, or rerun the full catalog audit. If peer authentication or needed SELECT permissions fail, report the actual sanitized error and stop the affected operation; do not bypass permissions. No S7 schema DDL or changes to sudo configuration are authorized. The one-time capability check below is restricted to the known owner, and the specified SELECT grant is the sole privilege-change exception.
 
 #### Operator-approved persistent S7 source SELECT (2026-12-23)
 
-Scope: grant only SELECT on `public.links_documentation_44_fz`, `public.links_documentation_223_fz`, `public.links_documentation_44_fz_archive`, and `public.links_documentation_223_fz_archive` in database `tender_monitor` to the **existing exact PostgreSQL role returned by current_user in the successful peer session**. Do not infer the role from the SSH username. No grant option, new role, role membership, ownership change, schema-wide/default privileges, DML, schema DDL or service changes. Do not grant to PUBLIC. Use only an already authorized table owner/grant-capable administrator route; the route is not yet verified in this repository. If unavailable, report the exact missing administrator authority and provide the prepared command to the authorized owner; do not guess or escalate via a different account. The grant is authorized, not yet performed.
+Scope: grant only SELECT on `public.links_documentation_44_fz`, `public.links_documentation_223_fz`, `public.links_documentation_44_fz_archive`, and `public.links_documentation_223_fz_archive` in database `tender_monitor` to the **existing exact PostgreSQL role returned by current_user in the successful peer session**. Do not infer the role from the SSH username. No grant option, new role, role membership, ownership change, schema-wide/default privileges, DML, schema DDL or service changes. Do not grant to PUBLIC. Operator report (2026-12-23): peer reader current_user = `wanga`; all four tables are owned by PostgreSQL role `postgres`. The grant is authorized, not yet performed. For this exact operation, the following one-time, noninteractive capability check of the existing local administrator permission is permitted. This is a check of existing access, not a grant of OS privilege.
+
+#### One-time S7 administrator capability verification and grant
+
+On S7, via the existing `ssh s7` identity, run exactly:
+
+```bash
+sudo -n -u postgres psql -X -w -v ON_ERROR_STOP=1 -d tender_monitor <<'SQL'
+BEGIN READ ONLY;
+SELECT current_database(), current_user;
+SELECT count(*) AS owned_tables
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname='public'
+  AND c.relname IN ('links_documentation_44_fz','links_documentation_223_fz',
+                    'links_documentation_44_fz_archive','links_documentation_223_fz_archive')
+  AND pg_get_userbyid(c.relowner)=current_user;
+ROLLBACK;
+SQL
+```
+
+The expected output is `tender_monitor`, `postgres`, and 4 owned tables. If the command succeeds with these values, execute the already operator-approved grant in the same task, using the verified route. Do not require another WIP or another user confirmation for this exact grant. Stream the prepared SQL from the canonical S13 checkout through the existing client (or use its verified local copy); no runtime S7 checkout modifications are needed. The target command on S7 is:
+
+```bash
+sudo -n -u postgres psql -X -w -v ON_ERROR_STOP=1 -v reader_role=wanga -d tender_monitor
+```
+
+Feed only the contents of the prepared grant SQL below to this command. Verify once from the original peer reader session. Do not send a password, use interactive sudo, modify sudoers, create an account or try additional admin identities. If the one-time capability check is denied or the ownership result differs, stop the grant and report the actual reason. The existing authorized S7 administrator must then execute the same grant file manually; do not retry unchanged access checks.
 
 Prepared command file: `tender_documents_research/database_work/20261223_s7_source_links_select_grant.sql`. Execute only on S7 in `tender_monitor`, via that existing authorized administrator, passing the verified role as psql variable `reader_role`. Verify all four SELECT permissions from the original peer session once after commit. Record the actual role and confirmed route in this section and in the minimal local project instructions by reference; do not store credentials. If verification fails, report exact error, do not broaden grants automatically. Subsequent authorized read-only resolver diagnostics reuse the confirmed route without repeated access discovery.
 
