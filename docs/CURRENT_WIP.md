@@ -96,6 +96,10 @@ Operator explicit approval received 2026-12-23 for WIP-9.4.1 production transiti
 
 Use docs/WIP_9_4_1_S13_PRODUCTION_RUNBOOK.md. This supersedes earlier preparation-only/no-production language solely for the exact approved transition. Production execution not yet reported.
 
+### Production transition partial — targeted continuation (2026-12-23)
+
+A/B accepted; backup exists and four restored table data fingerprints/counts/ranges match. C schema catalog mismatch details missing; D four dirty resolved runtime files blocked exact deployment; E not run. The seven workers and three timers remain stopped per operator report. See the final continuation block of docs/WIP_9_4_1_S13_PRODUCTION_RUNBOOK.md. Resolve only those two blockers, then finish the existing A–E authorization if all gates pass. No full data restore repetition without new evidence, no destructive runtime sync, no enqueue/download/parse or unauthorized restart. Production downtime is active, prioritize bounded resolution.
+
 ## Paused work
 
 - **WIP-9.4 — PAUSED / PARTIAL.** Parent restart plan and published components remain preserved. [Historical plan](WIP_9_4_CONTROLLED_RESTART_PLAN.md). The missing category-search implementation and whole-pipeline acceptance gates in that plan are superseded for WIP-9.4.1. Historical 2,196 mismatch, review cases, awarded selector fix and later-stage reconciliation are backlog, not stage-4 blockers.
