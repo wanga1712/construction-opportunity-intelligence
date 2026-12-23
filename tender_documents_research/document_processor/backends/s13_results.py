@@ -35,25 +35,37 @@ class S13V2ResultStore:
 
     def persist_file(self, *, queue_id: int, procurement_id: int,
                      source_table: str, url: str, file_name: str,
-                     worker_id: int) -> int:
+                     worker_id: int, physical_download_key: str,
+                     canonical_source_document_id: Optional[int] = None) -> int:
+        if procurement_id is None or not physical_download_key:
+            raise ValueError("procurement_id and physical_download_key are required")
         url_hash = hashlib.sha256(url.encode()).hexdigest()[:64]
-        sql = """
-            INSERT INTO document_files
-                (queue_id, procurement_id, source_table, url, url_hash,
-                 file_name, download_status, pipeline_generation, worker_id)
-            VALUES (%s, %s, %s, %s, %s, %s, 'PENDING', %s, %s)
-            ON CONFLICT (url_hash, pipeline_generation)
-                DO UPDATE SET queue_id=EXCLUDED.queue_id,
-                              procurement_id=EXCLUDED.procurement_id
-            RETURNING id
-        """
+        lock_key = f"stage4:{self.pipeline_generation}:{procurement_id}:{physical_download_key}"
         conn = self._get_conn()
-        with conn.cursor() as cur:
-            cur.execute(sql, (queue_id, procurement_id, source_table,
-                               url, url_hash, file_name, self.pipeline_generation, worker_id))
-            row = cur.fetchone()
-        self._commit()
-        return row[0]
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (lock_key,))
+                cur.execute("""SELECT id,canonical_source_document_id FROM document_files
+                    WHERE procurement_id=%s AND pipeline_generation=%s AND physical_download_key=%s FOR UPDATE""",
+                    (procurement_id,self.pipeline_generation,physical_download_key))
+                row=cur.fetchone()
+                if row:
+                    if row[1] is not None and canonical_source_document_id is not None and row[1] != canonical_source_document_id:
+                        raise ValueError("physical key conflicts with canonical source document")
+                    file_id=row[0]
+                else:
+                    cur.execute("""INSERT INTO document_files
+                        (queue_id,procurement_id,source_table,url,url_hash,file_name,download_status,
+                         pipeline_generation,worker_id,canonical_source_document_id,physical_download_key)
+                        VALUES (%s,%s,%s,%s,%s,%s,'PENDING',%s,%s,%s,%s) RETURNING id""",
+                        (queue_id,procurement_id,source_table,url,url_hash,file_name,self.pipeline_generation,
+                         worker_id,canonical_source_document_id,physical_download_key))
+                    file_id=cur.fetchone()[0]
+            self._commit()
+            return file_id
+        except Exception:
+            conn.rollback()
+            raise
 
     def update_file_downloaded(self, file_id: int, local_path: str,
                                 size_bytes: int, content_type: str = "") -> None:

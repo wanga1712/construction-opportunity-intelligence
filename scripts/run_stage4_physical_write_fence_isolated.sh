@@ -25,4 +25,4 @@ mkdir "$TMP/socket"
 export STAGE4_ISOLATED_TEST_DSN="host=$TMP/socket port=55491 dbname=postgres user=stage4_test connect_timeout=5"
 export PYTHONPATH="$ROOT/tender_documents_research:$ROOT${PYTHONPATH:+:$PYTHONPATH}"
 cd "$ROOT"
-"$PYTHON" -m unittest tests.test_stage4_physical_write_fence -v
+"$PYTHON" -m unittest tests.test_stage4_physical_write_fence tests.test_document_files_identity_migration -v

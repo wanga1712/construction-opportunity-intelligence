@@ -118,29 +118,27 @@ class ArchiveExtractor:
         unrar найдёт автоматически если они лежат в той же папке."""
         extracted_before: set = set()
         try:
-            for p in dest_dir.iterdir():
-                if p.is_file():
-                    extracted_before.add(p.resolve())
+            extracted_before = {p.resolve() for p in dest_dir.rglob("*") if p.is_file()}
         except Exception:
             pass
         try:
-            cmd = ["unrar", "--extract", "--force", str(rar_path), str(dest_dir) + "/"]
+            # unrar uses the single-letter `x` command and `-o+` switch.
+            # The previous GNU-style long options are not valid for this CLI.
+            cmd = ["unrar", "x", "-o+", "-idq", str(rar_path), str(dest_dir) + "/"]
             result = subprocess.run(cmd, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            if result.returncode != 0 and result.stderr:
+            if result.returncode != 0:
                 self.logger.warning(f"unrar вернул ошибку для {rar_path.name}: {result.stderr[:200]}")
+                return []
         except Exception as e:
             self.logger.warning(f"unrar недоступен: {e}")
             return []
-        extracted: List[Path] = []
         try:
-            for p in dest_dir.iterdir():
-                try:
-                    if p.is_file() and p.resolve() not in extracted_before and p.suffix.lower() not in (".rar", ".r00", ".r01", ".r02", ".r03", ".r04", ".r05", ".r06", ".r07", ".r08", ".r09"):
-                        extracted.append(p)
-                except Exception:
-                    continue
+            extracted = sorted(
+                (p for p in dest_dir.rglob("*") if p.is_file() and p.resolve() not in extracted_before),
+                key=lambda p: p.as_posix(),
+            )
         except Exception:
-            pass
+            extracted = []
         # Do not delete the canonical durable source archive here.
         return extracted
 
