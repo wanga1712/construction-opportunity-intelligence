@@ -66,6 +66,12 @@ Stage 4 is targeted document acquisition, not exhaustive download. The prior res
 - If the collisions are historical, prefer a versioned strict artifact identity namespace and explicit verified reuse/mapping rather than globally rewriting historic keys; alternatively prepare a lossless proven key migration. No schema or artifact-generation change is authorized by this record. Existing tests 12/12 remain accepted for their tested scope, not proof that the real dirty dataset satisfies the proposed global unique index. Seven reported running workers, backup readiness and DDL authorization remain unresolved.
 - No production changes, supplementary downloads or next 25. The independent commercial classification must not be blocked by this issue.
 
+### V5 scoped identity candidate — isolated acceptance (2026-12-23)
+
+- Live collision classification: all 6,228 groups (82,434 file rows) in S13_V4_EXHAUSTIVE_CONTEXT, 5,495 one canonical with NULLs, 708 multiple canonical, 25 no canonical. The global physical uniqueness migration is superseded; preserve every historical row.
+- Review revision 2f7004aa019497279982771964e22300be5e0d66: S13 reports 13/13 physical-write-fence and 11/11 download-only tests passed. V5 migration preserves legacy uniqueness by partial indexes and requires physical keys for the V5 namespace. The queue generation remains S13_V2_DOWNLOAD_ONLY. No production change.
+- The next gate is read-only source reconciliation of the 21 recovery items and eight retained source artifacts per docs/WIP_9_4_1_PHYSICAL_IDENTITY_MIGRATION.md, followed by a reviewed supplemental queue/source allowlist implementation. Existing producer and prefetch do not implement that contract. Production backup/drain and explicit DDL authorization remain outstanding. No next 25, no global redownload, no parsing.
+
 ## Paused work
 
 - **WIP-9.4 — PAUSED / PARTIAL.** Parent restart plan and published components remain preserved. [Historical plan](WIP_9_4_CONTROLLED_RESTART_PLAN.md). The missing category-search implementation and whole-pipeline acceptance gates in that plan are superseded for WIP-9.4.1. Historical 2,196 mismatch, review cases, awarded selector fix and later-stage reconciliation are backlog, not stage-4 blockers.
