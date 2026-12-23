@@ -15,3 +15,7 @@ The infrastructure-registry snapshot `hosts/s13/docs/databases/s13-document-inte
 5. Commercial-active estimate query is independent read-only work: use canonical S7 source identity and awarded execution windows, do not equate OPEN with all commercial activity. Reconcile the 1091 unmatched IDs.
 
 This branch is separate from the active branch to avoid overwriting S13's current dirty diff. Review and reconcile only the relevant files; do not blindly merge or stash-pop over changes.
+
+## Follow-up — executable isolated test gate
+
+The new `scripts/run_stage4_physical_write_fence_isolated.sh <existing-test-python>` creates a fresh disposable PostgreSQL cluster with a private Unix socket, no TCP listener and independent credentials. It stops and removes its own cluster on exit. The real Downloader and adapter are exercised with deterministic archive bytes (HTTP transport stubbed). Tests assert exact file IDs on attempts, real disk sizes, reuse without another download, fail-closed old uniqueness and successful separate identities on a migrated TEMP-table fixture. No production DDL is supplied. Strict ZIP extraction now isolates sibling inner archives and rejects duplicate member paths; legacy extraction remains unchanged. Actual RAR/multipart extraction, missing-volume validation, durable legacy key mapping, real-schema dependency migration and end-to-end production recovery remain acceptance gates. The tests were prepared remotely, not executed by the author.

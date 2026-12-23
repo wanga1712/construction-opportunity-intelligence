@@ -1,5 +1,6 @@
 import os
 import hashlib
+import zipfile
 import re
 import shutil
 import time
@@ -351,7 +352,12 @@ class Downloader:
                         physical_download_key=phys_key)}
                 extraction_dir = f.parent / "extracted"
                 extraction_dir.mkdir(parents=True, exist_ok=True)
-                extracted = self.archive_extractor.extract_recursive(f, extraction_dir)
+                try:
+                    extracted = self.archive_extractor.extract_recursive(
+                        f, extraction_dir, **({"isolate_nested": True} if strict_identity else {}))
+                except (ValueError, OSError, zipfile.BadZipFile) as exc:
+                    self.logger.error(f"[{task_id}] Archive extraction failed: {f.name}: {exc}")
+                    extracted = []
                 if extracted:
                     extracted_paths.extend(extracted)
                     files.extend(extracted)

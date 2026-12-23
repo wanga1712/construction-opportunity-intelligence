@@ -1,10 +1,14 @@
 """Run with S13's test Python. SQL behavior is also checked on isolated PostgreSQL."""
+import io
 import os
+import zipfile
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock, patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from tender_documents_research.document_processor.downloader import Downloader
+from tender_documents_research.document_processor.archive_extractor import ArchiveExtractor
 from tender_documents_research.document_processor.backends.physical_state_repository import (
     PhysicalDownloadStateRepository, PhysicalIdentityConflict,
 )
@@ -82,8 +86,8 @@ class PhysicalWritePostgresTests(unittest.TestCase):
                 download_status text, pipeline_generation text, canonical_source_document_id bigint,
                 physical_download_key text, worker_id smallint, error_message text,
                 local_path text, file_size_bytes bigint, downloaded_at timestamptz,
-                UNIQUE(url_hash,pipeline_generation),
-                UNIQUE(canonical_source_document_id,pipeline_generation))""")
+                CONSTRAINT fixture_url_unique UNIQUE(url_hash,pipeline_generation),
+                CONSTRAINT fixture_canonical_unique UNIQUE(canonical_source_document_id,pipeline_generation))""")
             cur.execute("""CREATE TEMP TABLE download_attempts (
                 queue_id bigint, procurement_id bigint, file_id bigint, source_url text,
                 url_hash text, attempt_number integer, started_at timestamptz, finished_at timestamptz,
@@ -116,6 +120,128 @@ class PhysicalWritePostgresTests(unittest.TestCase):
             cur.execute("SELECT file_id FROM download_attempts")
             self.assertEqual(cur.fetchall(), [(second,)])
         self.assertEqual(self.register("phys-A", "same-hash", 101), first)
+
+    @staticmethod
+    def _zip(entries):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            for name, body in entries.items():
+                archive.writestr(name, body)
+        return buf.getvalue()
+
+    def _downloader(self, root, payload_by_directory):
+        # Exercise actual Downloader methods and actual PostgreSQL writes.
+        # Only HTTP transport is replaced with deterministic fixture bytes.
+        d = Downloader.__new__(Downloader)
+        d.base_dir = Path(root)
+        d.approved_storage_root = Path(root)
+        d.logger = Mock()
+        d.state_repo = self.repo
+        d.yandex_client = Mock()
+        d.yandex_client.build_remote_dir_and_prefix.return_value = (None, "")
+        d.contract_locator = Mock()
+        d.archive_extractor = ArchiveExtractor(d.logger)
+        d.http_client = Mock()
+        d.http_client.sanitize_name.side_effect = lambda value: value
+        d.http_client.predict_filename.return_value = "package.zip"
+
+        def fixture_download(target_dir, url, filename):
+            target_dir.mkdir(parents=True, exist_ok=True)
+            path = target_dir / filename
+            path.write_bytes(payload_by_directory[target_dir])
+            return path
+
+        d._download_single = Mock(side_effect=fixture_download)
+        return d
+
+    def _run(self, downloader, links):
+        # One connection backs TEMP tables; one download thread at a time.
+        with patch.dict(os.environ, {"DOWNLOAD_PARALLEL": "1",
+                                     "DOCUMENT_MAX_LINKS": "0",
+                                     "REPROCESS_COMPLETED": "0"}):
+            return downloader.download_and_extract(
+                8, links, table_source="fixture_source", procurement_id=5, source_id=11)
+
+    def _assert_rows(self, expected_sources, expected_children, expected_attempts):
+        with self.conn.cursor() as cur:
+            cur.execute("""SELECT id, canonical_source_document_id, physical_download_key,
+                                  local_path, file_size_bytes, download_status
+                           FROM document_files ORDER BY id""")
+            rows = cur.fetchall()
+            cur.execute("SELECT file_id,result FROM download_attempts ORDER BY file_id,result")
+            attempts = cur.fetchall()
+        sources = [r for r in rows if r[1] is not None]
+        children = [r for r in rows if r[1] is None]
+        self.assertEqual(len(sources), expected_sources)
+        self.assertEqual(len(children), expected_children)
+        self.assertEqual(len({r[2] for r in rows}), len(rows))
+        self.assertEqual(len({r[3] for r in rows}), len(rows))
+        for row in rows:
+            self.assertEqual(row[5], "COMPLETED")
+            self.assertEqual(Path(row[3]).stat().st_size, row[4])
+        self.assertEqual(len(attempts), expected_attempts)
+        self.assertEqual({r[0] for r in attempts}, {r[0] for r in sources})
+        return rows, attempts
+
+    def test_actual_downloader_nested_members_and_reuse_old_schema(self):
+        gsfx = self._zip({"Data.xml": b"<Estimate/>"})
+        left = self._zip({"inner-a.zip": self._zip({"same.txt": b"alpha"}),
+                          "inner-b.zip": self._zip({"same.txt": b"bravo"}),
+                          "cost.gsfx": gsfx})
+        right = self._zip({"same.txt": b"charlie"})
+        links = [("http://fixture.invalid/a", "package.zip", 101, "phys-A"),
+                 ("http://fixture.invalid/b", "package.zip", 102, "phys-B")]
+        with TemporaryDirectory() as tmp:
+            dirs = Downloader._link_storage_dirs(Path(tmp) / "8", links)
+            d = self._downloader(tmp, dict(zip(dirs, (left, right))))
+            result = self._run(d, links)
+            self.assertEqual(result.failed_count, 0, result.failures)
+            self.assertEqual({p.read_bytes() for p in result.files},
+                             {b"alpha", b"bravo", b"charlie", gsfx})
+            self.assertEqual(d._download_single.call_count, 2)
+            first, _ = self._assert_rows(2, 4, 2)
+            again = self._run(d, links)
+            self.assertEqual(again.failed_count, 0, again.failures)
+            self.assertEqual(d._download_single.call_count, 2)
+            rows, attempts = self._assert_rows(2, 4, 4)
+            self.assertEqual(first, rows)
+            self.assertEqual(sorted(r[1] for r in attempts),
+                             ["SKIPPED", "SKIPPED", "SUCCESS", "SUCCESS"])
+
+    def test_actual_downloader_same_url_conflict_stops_before_second_http(self):
+        url = "http://fixture.invalid/shared"
+        links = [(url, "package.zip", 101, "phys-A"),
+                 (url, "package.zip", 101, "phys-B")]
+        with TemporaryDirectory() as tmp:
+            dirs = Downloader._link_storage_dirs(Path(tmp) / "8", links)
+            d = self._downloader(tmp, dict(zip(dirs, (
+                self._zip({"same.txt": b"alpha"}), self._zip({"same.txt": b"bravo"})))))
+            result = self._run(d, links)
+            self.assertEqual(result.failed_count, 1)
+            self.assertIn("PhysicalIdentityConflict", result.failures[0].error_message)
+            self.assertEqual(d._download_single.call_count, 1)
+            self._assert_rows(1, 1, 1)
+
+    def test_actual_downloader_distinct_physical_keys_after_fixture_migration(self):
+        # This changes ONLY the session TEMP table, not the real schema.
+        with self.conn.cursor() as cur:
+            cur.execute("""ALTER TABLE pg_temp.document_files
+                           DROP CONSTRAINT fixture_url_unique,
+                           DROP CONSTRAINT fixture_canonical_unique,
+                           ADD UNIQUE(procurement_id,pipeline_generation,physical_download_key)""")
+        self.conn.commit()
+        url = "http://fixture.invalid/shared"
+        links = [(url, "package.zip", 101, "phys-A"),
+                 (url, "package.zip", 101, "phys-B")]
+        with TemporaryDirectory() as tmp:
+            dirs = Downloader._link_storage_dirs(Path(tmp) / "8", links)
+            d = self._downloader(tmp, dict(zip(dirs, (
+                self._zip({"same.txt": b"alpha"}), self._zip({"same.txt": b"bravo"})))))
+            result = self._run(d, links)
+            self.assertEqual(result.failed_count, 0, result.failures)
+            self.assertEqual({p.read_bytes() for p in result.files}, {b"alpha", b"bravo"})
+            self._assert_rows(2, 2, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
