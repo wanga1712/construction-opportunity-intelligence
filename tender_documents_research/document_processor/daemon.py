@@ -617,6 +617,7 @@ class DocumentProcessorDaemon:
         if not token:
             raise RuntimeError("DOWNLOAD_ONLY task has no claim token")
         status, error, file_count = "FAILED", None, 0
+        download_metrics = None
         try:
             batch = self.pipeline.prefetch_task(
                 task_id, task.get("contract_number") or "", task["source_table"],
@@ -624,6 +625,7 @@ class DocumentProcessorDaemon:
                 download_plan_callback=lambda plan: self.s13_backend.queue.record_download_selection(
                     task_id, token, plan))
             file_count = len(batch.files)
+            download_metrics = getattr(batch, "metrics", None)
             if batch.failed_count:
                 reasons = "; ".join(
                     f"{getattr(f, 'error_class', 'UNKNOWN')}:{getattr(f, 'error_message', None) or 'download failed'}"
@@ -643,7 +645,11 @@ class DocumentProcessorDaemon:
             error = f"{type(exc).__name__}: {exc}"
         # Existing downloader performs bounded per-link attempts. No automatic
         # queue-wide retry or stale reclaim; retain partial artifacts and history.
-        self.s13_backend.queue.mark_download_terminal(task_id, token, status, file_count, error)
+        if download_metrics is None:
+            self.s13_backend.queue.mark_download_terminal(task_id, token, status, file_count, error)
+        else:
+            self.s13_backend.queue.mark_download_terminal(
+                task_id, token, status, file_count, error, metrics=download_metrics)
         self.logger.info(f"[DOWNLOAD_ONLY][{task_id}] {status}; files={file_count}")
 
     def run_forever(self) -> None:

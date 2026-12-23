@@ -342,7 +342,7 @@ class S13V2QueueRepository(QueueRepository):
             conn.rollback()
             raise
 
-    def mark_download_terminal(self, task_id, claim_token, status, file_count=0, error=None):
+    def mark_download_terminal(self, task_id, claim_token, status, file_count=0, error=None, metrics=None):
         """Persist stage-4 outcome and timing, fenced by the exact claim token."""
         if self.pipeline_generation() != PIPELINE_DOWNLOAD_ONLY or not claim_token:
             raise RuntimeError("DOWNLOAD_ONLY terminal write requires an isolated claim")
@@ -358,6 +358,7 @@ class S13V2QueueRepository(QueueRepository):
             "completion_scope": "DOWNLOAD_ONLY",
             "download_coverage": "TARGETED_NOT_EXHAUSTIVE",
         })
+        metric_counts = psycopg2.extras.Json(metrics or {})
         try:
             with conn.cursor() as cur:
                 cur.execute("""
@@ -388,12 +389,12 @@ class S13V2QueueRepository(QueueRepository):
                                'network_duration_ms',a.network_duration_ms,
                                'files_reported_downloaded',%s,'successful_file_count',a.successful_file_count,
                                'reused_attempt_count',a.reused_attempts,'failed_attempt_count',a.failed_attempts,
-                               'bytes_downloaded',a.bytes_downloaded,'bytes_received_reported',a.bytes_received_reported))
+                               'bytes_downloaded',a.bytes_downloaded,'bytes_received_reported',a.bytes_received_reported) || %s::jsonb)
                       FROM a
                      WHERE q.id=%s AND q.pipeline_generation=%s
                        AND q.research_action='DOWNLOAD_ONLY' AND q.status='PROCESSING'
                        AND q.claim_token=%s
-                """, (task_id,status,error[:2000] if error else None,metadata,int(file_count),
+                """, (task_id,status,error[:2000] if error else None,metadata,int(file_count),metric_counts,
                       task_id,PIPELINE_DOWNLOAD_ONLY,claim_token))
                 if cur.rowcount != 1:
                     raise RuntimeError(f"DOWNLOAD_ONLY claim lost: {task_id}")

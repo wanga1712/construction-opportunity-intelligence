@@ -42,6 +42,7 @@ class DownloadBatchResult:
     failed_count: int
     files: List[Path]
     failures: List[DownloadFailure]
+    metrics: dict = None
 
     @property
     def transient_failed_count(self) -> int:
@@ -206,6 +207,51 @@ class Downloader:
             return f"https://zakupki.gov.ru/223/contract/public/contract/view/general-information.html?regNumber={contract_number}"
 
     @staticmethod
+    def _physical_storage_token(item: Any) -> str:
+        url = str(item[0])
+        canonical_id = item[2] if len(item) > 2 else None
+        physical_key = item[3] if len(item) > 3 else None
+        identity = physical_key if physical_key not in (None, "") else canonical_id
+        if identity in (None, ""):
+            identity = hashlib.sha256(url.encode("utf-8")).hexdigest()
+        return hashlib.sha256(str(identity).encode("utf-8")).hexdigest()[:32]
+
+    @staticmethod
+    def _rar_group_stem(name: str) -> tuple[str | None, bool]:
+        lower = Path(name.replace("\\", "/")).name.lower()
+        match = re.fullmatch(r"(.+)\.part(\d+)\.rar", lower)
+        if match:
+            return match.group(1), int(match.group(2)) == 1
+        match = re.fullmatch(r"(.+)\.r(\d{2})", lower)
+        if match:
+            return match.group(1), int(match.group(2)) == 0
+        if lower.endswith(".rar"):
+            return lower[:-4], True
+        return None, False
+
+    @classmethod
+    def _link_storage_dirs(cls, task_dir: Path, links: List[Any]) -> List[Path]:
+        """Use physical source identity for files; keep unambiguous RAR volumes together."""
+        groups: dict[str, list[Any]] = {}
+        for item in links:
+            stem, _ = cls._rar_group_stem(str(item[1] or ""))
+            if stem:
+                groups.setdefault(stem, []).append(item)
+        shared_group_token = {}
+        for stem, members in groups.items():
+            entries = [item for item in members if cls._rar_group_stem(str(item[1] or ""))[1]]
+            if len(entries) == 1:
+                shared_group_token[stem] = cls._physical_storage_token(entries[0])
+        result = []
+        for item in links:
+            name = str(item[1] or "")
+            stem, _ = cls._rar_group_stem(name)
+            token = shared_group_token.get(stem) if stem else None
+            token = token or cls._physical_storage_token(item)
+            result.append(task_dir / "sources" / token)
+        return result
+
+    @staticmethod
     def _child_url_hash(parent_url_hash: str, child_path: Path, task_dir: Path) -> str:
         """Give extracted members stable identities without pretending they have URLs."""
         relative = child_path.relative_to(task_dir).as_posix()
@@ -253,11 +299,12 @@ class Downloader:
             max_workers = 4
 
         file_identity_map = {}
+        source_dirs = self._link_storage_dirs(task_dir, effective_links)
 
-        # Этап 1: скачиваем ВСЕ файлы (без распаковки)
+        # Этап 1: скачиваем ВСЕ файлы (без распаковки) в каталог физического источника.
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = []
-            for item in effective_links:
+            for item, source_dir in zip(effective_links, source_dirs):
                 url = item[0]
                 db_file_name = item[1]
                 canonical_id = item[2] if len(item) > 2 else None
@@ -265,7 +312,7 @@ class Downloader:
 
                 futures.append((executor.submit(
                     self._process_single_link,
-                    task_id, task_dir, url, db_file_name,
+                    task_id, source_dir, url, db_file_name,
                     tender_id, table_source, remote_dir, safe_prefix, resolved_source_id,
                     canonical_id, phys_key
                 ), url))
@@ -289,13 +336,17 @@ class Downloader:
 
         self.logger.info(f"[{task_id}] Скачано {len(raw_files)} файлов. Начинаю распаковку архивов...")
 
-        # Этап 2: распаковка архивов ПОСЛЕ того как все части скачаны
+        # Этап 2: каждый архив распаковывается в собственный каталог вложений.
         files: List[Path] = []
+        extracted_paths: List[Path] = []
         for f in raw_files:
             canonical_id, phys_key, u_hash, parent_url = file_identity_map.get(str(f), (None, None, None, None))
             if self.archive_extractor.is_archive(f):
-                extracted = self.archive_extractor.extract_recursive(f, task_dir)
+                extraction_dir = f.parent / "extracted"
+                extraction_dir.mkdir(parents=True, exist_ok=True)
+                extracted = self.archive_extractor.extract_recursive(f, extraction_dir)
                 if extracted:
+                    extracted_paths.extend(extracted)
                     files.extend(extracted)
                     self.logger.info(f"[{task_id}] Распаковано из {f.name}: {len(extracted)} файлов")
                     if tender_id is not None and table_source and self.state_repo:
@@ -305,11 +356,13 @@ class Downloader:
                         # Записываем mapping для каждого распакованного из архива файла
                         for child in extracted:
                             child_hash = self._child_url_hash(u_hash, child, task_dir)
+                            child_physical_key = hashlib.sha256(
+                                f"{phys_key or u_hash}\0{child_hash}".encode("utf-8")).hexdigest()
                             self.state_repo.ensure_download_file(
                                 task_id, tender_id, table_source, url=parent_url, url_hash=child_hash, file_name=child.name,
                                 source_id=resolved_source_id,
                                 canonical_source_document_id=None,
-                                physical_download_key=phys_key
+                                physical_download_key=child_physical_key
                             )
                             self.state_repo.finalize_download_status(
                                 tender_id, table_source, child.name, child_hash, True, None, local_path=child
@@ -339,6 +392,26 @@ class Downloader:
             else:
                 files.append(f)
 
+        hashes = []
+        for child in extracted_paths:
+            try:
+                digest = hashlib.sha256(child.read_bytes()).hexdigest()
+            except OSError:
+                continue
+            hashes.append(digest)
+        source_identities = set()
+        archive_count = 0
+        for f in raw_files:
+            identity = file_identity_map.get(str(f), (None, None, None, None))[1]
+            source_identities.add(identity or str(f.resolve()))
+            archive_count += int(self.archive_extractor.is_archive(f))
+        metrics = {
+            "source_downloaded_documents": len(source_identities),
+            "archives": archive_count,
+            "unique_nested_files": len(set(hashes)),
+            "repeated_nested_files": max(0, len(hashes) - len(set(hashes))),
+            "documents_ready_for_parsing": len(files),
+        }
         self.logger.info(f"[{task_id}] Готово. Итого файлов для обработки: {len(files)}")
         return DownloadBatchResult(
             source_links_count=len(links),
@@ -347,7 +420,8 @@ class Downloader:
             skipped_count=len(links) - len(effective_links),
             failed_count=len(failures),
             files=files,
-            failures=failures
+            failures=failures,
+            metrics=metrics,
         )
 
     @staticmethod
@@ -404,7 +478,22 @@ class Downloader:
             if check_status == "COMPLETED":
                 if os.getenv("REPROCESS_COMPLETED") != "1":
                     target_path = Path(status_row[1]) if len(status_row) > 1 and status_row[1] else task_dir / safe_predicted
-                    if self._is_reusable_local_path(target_path):
+                    physical_matches = (
+                        len(status_row) < 3
+                        or status_row[2] == physical_download_key
+                        or (len(status_row) >= 5 and canonical_source_document_id is not None
+                            and status_row[4] == canonical_source_document_id)
+                    )
+                    path_unambiguous = len(status_row) < 4 or not status_row[3]
+                    if self._is_reusable_local_path(target_path) and physical_matches and path_unambiguous:
+                        # Reuse an existing durable artifact without another HTTP request,
+                        # but relocate a legacy flat path into its physical source directory.
+                        if target_path.resolve().parent != task_dir.resolve():
+                            task_dir.mkdir(parents=True, exist_ok=True)
+                            keyed_path = task_dir / safe_predicted
+                            if target_path.resolve() != keyed_path.resolve():
+                                shutil.copy2(target_path, keyed_path)
+                            target_path = keyed_path
                         self.logger.info(f"[{task_id}] Пропускаю файл (уже обработан и есть локально): {safe_predicted}")
                         self.state_repo.record_download_attempt(
                             task_id,
@@ -417,6 +506,14 @@ class Downloader:
                             duration_ms=0,
                         )
                         return [target_path], None, canonical_source_document_id, physical_download_key, url_hash
+                    if self._is_reusable_local_path(target_path) and not path_unambiguous:
+                        message = "saved path is shared across multiple physical identities; reconciliation required"
+                        self.logger.error(f"[{task_id}] {message}: {safe_predicted}")
+                        failure = DownloadFailure(
+                            source_link_id=None, source_url=url, url_hash=url_hash,
+                            error_class="PERMANENT", http_status=None,
+                            error_message=message, latency_ms=0)
+                        return [], failure, canonical_source_document_id, physical_download_key, url_hash
                     if target_path.exists():
                         self.logger.warning(
                             f"[{task_id}] S13 durable file is outside approved storage root; re-downloading: {target_path}"

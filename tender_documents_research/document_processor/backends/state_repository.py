@@ -141,20 +141,29 @@ class S13V2StateRepository(ProcessingStateRepository):
             raise RuntimeError("S13 V2/V4 requires a resolved procurement_id before download")
         conn = self._get_conn()
         with conn.cursor() as cur:
-            # Check by canonical_source_document_id first
+            # The physical attachment is the durable identity. A logical/canonical
+            # document may have multiple physical source attachments.
             row = None
-            if canonical_source_document_id is not None:
+            if physical_download_key is not None:
                 cur.execute(
-                    "SELECT id FROM document_files WHERE canonical_source_document_id=%s AND pipeline_generation=%s LIMIT 1",
-                    (canonical_source_document_id, self.pipeline_generation)
+                    "SELECT id FROM document_files WHERE procurement_id=%s AND physical_download_key=%s AND pipeline_generation=%s LIMIT 1",
+                    (procurement_id, physical_download_key, self.pipeline_generation)
+                )
+                row = cur.fetchone()
+            if row is None and canonical_source_document_id is not None:
+                cur.execute(
+                    """SELECT id FROM document_files WHERE procurement_id=%s AND canonical_source_document_id=%s
+                         AND pipeline_generation=%s LIMIT 1""",
+                    (procurement_id, canonical_source_document_id, self.pipeline_generation)
                 )
                 row = cur.fetchone()
             
             # If not found, check by url_hash
             if row is None and url_hash:
                 cur.execute(
-                    "SELECT id FROM document_files WHERE url_hash=%s AND pipeline_generation=%s LIMIT 1",
-                    (url_hash, self.pipeline_generation)
+                    """SELECT id FROM document_files WHERE url_hash=%s AND pipeline_generation=%s
+                         AND (physical_download_key IS NULL OR %s IS NULL OR physical_download_key=%s) LIMIT 1""",
+                    (url_hash, self.pipeline_generation, physical_download_key, physical_download_key)
                 )
                 row = cur.fetchone()
 
@@ -192,10 +201,15 @@ class S13V2StateRepository(ProcessingStateRepository):
         if not url_hash:
             return None
         row = self._one(
-            "SELECT download_status, local_path FROM document_files WHERE url_hash=%s AND pipeline_generation=%s LIMIT 1",
+            """SELECT f.download_status, f.local_path, f.physical_download_key,
+                      EXISTS (SELECT 1 FROM document_files other
+                               WHERE other.local_path=f.local_path AND other.id<>f.id
+                                 AND other.physical_download_key IS DISTINCT FROM f.physical_download_key
+                                 AND f.local_path IS NOT NULL), f.canonical_source_document_id
+                 FROM document_files f WHERE f.url_hash=%s AND f.pipeline_generation=%s LIMIT 1""",
             (url_hash, self.pipeline_generation),
         )
-        return (row[0], row[1]) if row else None
+        return tuple(row) if row else None
 
     def mark_file_status(self, procurement_id, table_source, file_name, url_hash, status, worker_id=None):
         del procurement_id, table_source, file_name
