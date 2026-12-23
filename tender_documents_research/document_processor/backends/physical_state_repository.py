@@ -64,7 +64,7 @@ class PhysicalDownloadStateRepository(S13V2StateRepository):
             raise PhysicalIdentityConflict("registered document_files.id required")
         return file_id, procurement_id, self.pipeline_generation
 
-    def get_file_status(self, procurement_id, table_source, file_name, url_hash, *, file_id=None):
+    def get_file_status(self, procurement_id, table_source, file_name, url_hash, physical_download_key=None, source_id=None, *, file_id=None):
         identity = self._identity(procurement_id, file_id)
         conn = self._get_conn()
         try:
