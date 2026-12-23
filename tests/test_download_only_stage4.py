@@ -4,7 +4,9 @@ from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 from tender_documents_research.document_processor.daemon import DocumentProcessorDaemon
-from tender_documents_research.document_processor.backends.factory import create_processing_backend
+from tender_documents_research.document_processor.backends.factory import (
+    create_processing_backend, STAGE4_ARTIFACT_GENERATION, _verify_stage4_identity_schema,
+)
 from tender_documents_research.document_processor.backends.queue_repository import (
     S13V2QueueRepository, PIPELINE_DOWNLOAD_ONLY,
 )
@@ -40,15 +42,43 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
             daemon.s13_pipeline.process_task.assert_not_called()
             daemon.match_engine.process_text.assert_not_called()
 
-    def test_factory_selects_real_stage4_repository_without_changing_file_generation(self):
+    def test_factory_selects_v5_artifact_namespace_and_existing_stage4_queue(self):
         with patch.dict("os.environ", {"DOCUMENT_PROCESSING_MODE": "DOWNLOAD_ONLY"}), patch(
             "tender_documents_research.document_processor.backends.factory._verify_s13_connection"
-        ):
+        ), patch(
+            "tender_documents_research.document_processor.backends.factory._verify_stage4_identity_schema"
+        ) as verify_schema:
             backend = create_processing_backend("S13_V4")
+            verify_schema.assert_called_once_with(backend.queue)
         self.assertIsInstance(backend.queue, S13V2QueueRepository)
         self.assertEqual(backend.queue.pipeline_generation(), PIPELINE_DOWNLOAD_ONLY)
-        self.assertEqual(backend.state.pipeline_generation, "S13_V4_EXHAUSTIVE_CONTEXT")
+        self.assertEqual(backend.state.pipeline_generation, STAGE4_ARTIFACT_GENERATION)
+        self.assertEqual(backend.results.pipeline_generation, STAGE4_ARTIFACT_GENERATION)
         self.assertTrue(callable(backend.queue.mark_download_terminal))
+
+    def test_v5_schema_guard_fails_closed_before_claim(self):
+        queue = Mock()
+        conn = MagicMock()
+        queue._get_conn.return_value = conn
+        cur = conn.cursor.return_value.__enter__.return_value
+        for row in ((0,False,True), (3,True,True), (2,True,False)):
+            cur.fetchone.return_value = row
+            with self.assertRaises(RuntimeError):
+                _verify_stage4_identity_schema(queue)
+        cur.fetchone.return_value = (3,True,False)
+        _verify_stage4_identity_schema(queue)
+        self.assertEqual(conn.rollback.call_count, 4)
+
+    def test_factory_keeps_legacy_artifact_generation_for_non_stage4(self):
+        with patch.dict("os.environ", {"DOCUMENT_PROCESSING_MODE": ""}), patch(
+            "tender_documents_research.document_processor.backends.factory._verify_s13_connection"
+        ), patch(
+            "tender_documents_research.document_processor.backends.factory._verify_stage4_identity_schema"
+        ) as verify_schema:
+            backend = create_processing_backend("S13_V4")
+        self.assertEqual(backend.state.pipeline_generation, "S13_V4_EXHAUSTIVE_CONTEXT")
+        self.assertEqual(backend.results.pipeline_generation, "S13_V4_EXHAUSTIVE_CONTEXT")
+        verify_schema.assert_not_called()
 
     def test_completion_metrics_and_claim_fence_on_actual_repository(self):
         repository = S13V2QueueRepository({}, pipeline_generation=PIPELINE_DOWNLOAD_ONLY)

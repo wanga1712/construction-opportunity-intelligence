@@ -1,6 +1,6 @@
 # WIP-9.4.1 — physical identity migration preparation
 
-Status: prepared only; no production DDL or data mutation. Migration files:
+Status: revision 2 review candidate; no production DDL or data mutation. The live preflight invalidated global physical-key uniqueness. Migration files:
 
 - `tender_documents_research/database_work/20261223_document_files_physical_identity_up.sql`
 - `tender_documents_research/database_work/20261223_document_files_physical_identity_down.sql`
@@ -13,11 +13,17 @@ The direct result writers (`S13V2ResultStore.persist_file` and `S13V2ResultRepos
 
 Other `ON CONFLICT` targets in this module/repository concern queue, match, extraction, or category tables and do not depend on either `document_files` constraint.
 
-## Migration behavior
+## Live evidence and revised migration scope (2026-12-23)
 
-The up migration takes a table write lock, fails if verified physical keys are already duplicated, adds non-unique lookup indexes for the legacy key columns, adds a partial unique index on `(procurement_id, pipeline_generation, physical_download_key)`, and drops only `uq_canonical_source_file_gen` / `uq_file_url_gen`. It does not update, merge, delete, or renumber records. The PK and all referencing FKs remain intact.
+All 6,228 collision groups are in `S13_V4_EXHAUSTIVE_CONTEXT`: 5,495 one canonical row plus NULL rows (78,548 files), 708 multiple canonical rows (3,683 files, 680 groups with shared paths), 25 no canonical IDs (203 files). Total affected rows: 82,434. The archive-member registration at 2d5364ac assigned the parent physical key; group shape is not proof of actual bytes or lineage. No historical file IDs or paths may be merged or rewritten.
 
-Rollback restores the two old unique constraints only when current data satisfies both old keys. If post-migration rows make that impossible, it aborts transactionally and preserves every row; no automatic deletion or winner selection is permitted. Reconcile rows explicitly before retrying rollback.
+- Keep existing queue generation `S13_V2_DOWNLOAD_ONLY`; use the new artifact generation `S13_V5_PHYSICAL_IDENTITY` for strict stage-4 state and result backends only. Other factory modes retain their artifact generations. A startup schema check blocks stage-4 claims unless the three expected partial unique indexes and validated key check are present and old global constraints absent. Full index definitions must still be verified in preflight.
+- The up SQL retains the old URL and canonical-ID uniqueness semantics for ALL non-V5 generations via partial unique indexes. The V5 namespace requires nonblank physical keys and unique (procurement_id, pipeline_generation, physical_download_key); equal URLs/canonical IDs are metadata, not identity. Legacy uniqueness constraints are replaced transactionally after replacement indexes are created. No existing rows are modified. No global physical-key duplicate scan is necessary.
+- Rollback restores the original global constraints only when compatible; otherwise the SQL aborts without deleting or rewriting rows. Existing historical collisions in physical keys do not themselves block rollback.
+- Existing legacy UPSERT statements using the old global conflict target cannot rely on the partial indexes. Keep all unreviewed writers stopped; no automatic reactivation. The new index scope does not make the old state adapter safe for historical V4 collision groups.
+- Do not blindly replay the five original queue tasks or all their sources. The 8 independently verified old artifacts stay in place. Before supplemental acquisition, resolve the exact 21 source IDs/keys against current S7, create an explicitly bounded supplemental job/recovery plan with new queue IDs, and record exact historical artifact references for the 8 retained sources. Do not copy ambiguous historical paths or claim old rows are V5. Cross-generation reuse/combined parser handoff is NOT implemented by this migration; no HTTP dispatch until that recovery gate is accepted. Future batches require a verified reuse plan, not automatic historical redownload.
+
+The old global up SQL was tested on clean fixtures but rejected by live preflight. Revision 2 tests model all three V4 collision shapes and check retained IDs, paths, links, legacy uniqueness, V5 uniqueness/required key and fail-closed rollback. These new tests have not yet run on S13.
 
 ## Production sequence (not authorized for execution)
 
@@ -25,8 +31,8 @@ Rollback restores the two old unique constraints only when current data satisfie
 2. Stop admission and drain/stop all writers to `document_files`, including the two legacy result writers and old S13_V2 state adapter. Keep production download and parse operations stopped during the DDL window.
 3. Deploy the identity-aware application release and verify all write paths use a registered `document_files.id` or the physical key. Ensure no old `ON CONFLICT (url_hash,pipeline_generation)` writer can start.
 4. Run the up SQL in a single controlled transaction through the approved DDL owner route. Do not run until the owner and route are verified for this database.
-5. Verify the physical unique index, both retained lookup indexes, the same primary key and FK definitions, unchanged historical row/reference counts, and zero orphaned attempt `file_id` values. Exercise one bounded isolated transaction before reopening workers.
-6. Resume only the explicitly authorized DOWNLOAD_ONLY worker. Parsing and other writers require their separately reviewed identity-aware release.
+5. Verify the three partial unique indexes and exact predicates, both retained lookup indexes, the V5 nonblank-key check, the same primary key and FK definitions, unchanged historical row/reference counts, and zero new orphaned attempt `file_id` values (compare existing baseline). Exercise one bounded isolated transaction before reopening workers.
+6. Keep all writers stopped until the separately approved supplemental queue/reuse plan is ready. Resume only the explicitly authorized V5 DOWNLOAD_ONLY worker and exact source allowlist. Parsing and other writers require their separately reviewed identity-aware release.
 7. Roll back by stopping all writers and running the down SQL. If preflight rejects restoration, preserve data and leave the physical-key schema in place until an explicit reconciliation plan is accepted.
 
 Production DDL, service changes, data changes, downloads and parsing remain unperformed.

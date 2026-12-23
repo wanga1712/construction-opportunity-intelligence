@@ -49,7 +49,7 @@ class DocumentFilesIdentityMigrationTests(unittest.TestCase):
                 (queue_id,procurement_id,url,url_hash,file_name,local_path,file_size_bytes,
                  download_status,pipeline_generation,canonical_source_document_id,physical_download_key)
                 VALUES (1,329187,'https://fixture/a','url-a','A.zip','/fixture/a.zip',17,
-                        'COMPLETED','S13_V4',12345,'physical-a') RETURNING id''')
+                        'COMPLETED','S13_V4_EXHAUSTIVE_CONTEXT',12345,'physical-a') RETURNING id''')
             self.file_id = cur.fetchone()[0]
             cur.execute(f'''INSERT INTO "{self.schema}".document_processing_results(file_id,status)
                             VALUES (%s,'COMPLETED') RETURNING id''', (self.file_id,))
@@ -60,6 +60,18 @@ class DocumentFilesIdentityMigrationTests(unittest.TestCase):
             cur.execute(f'''INSERT INTO "{self.schema}".download_attempts(file_id,result)
                             VALUES (%s,'SUCCESS') RETURNING id''', (self.file_id,))
             self.attempt_id = cur.fetchone()[0]
+            # Reproduce all three live V4 collision shapes, including a shared path.
+            cur.execute(f'''INSERT INTO "{self.schema}".document_files
+                (queue_id,procurement_id,url,url_hash,file_name,local_path,download_status,
+                 pipeline_generation,canonical_source_document_id,physical_download_key)
+                VALUES
+                  (1,329187,'https://fixture/a','child-a','member.xlsx','/fixture/member.xlsx','COMPLETED','S13_V4_EXHAUSTIVE_CONTEXT',NULL,'physical-a'),
+                  (1,329187,'https://fixture/b','url-b','B.zip','/fixture/shared.zip','COMPLETED','S13_V4_EXHAUSTIVE_CONTEXT',12346,'physical-shared'),
+                  (1,329187,'https://fixture/c','url-c','C.zip','/fixture/shared.zip','COMPLETED','S13_V4_EXHAUSTIVE_CONTEXT',12347,'physical-shared'),
+                  (1,329187,'https://fixture/d','url-d','D.pdf','/fixture/d.pdf','COMPLETED','S13_V4_EXHAUSTIVE_CONTEXT',NULL,'physical-null'),
+                  (1,329187,'https://fixture/e','url-e','E.pdf','/fixture/e.pdf','COMPLETED','S13_V4_EXHAUSTIVE_CONTEXT',NULL,'physical-null')''')
+            cur.execute(f'SELECT * FROM "{self.schema}".document_files ORDER BY id')
+            self.history = cur.fetchall()
         self.conn.commit()
 
     def tearDown(self):
@@ -77,40 +89,58 @@ class DocumentFilesIdentityMigrationTests(unittest.TestCase):
             cur.execute(self._sql(source))
         self.conn.commit()
 
-    def test_up_preserves_history_foreign_keys_and_allows_distinct_physical_files(self):
+    def _insert(self, cur, generation, url_hash, canonical_id, physical_key):
+        cur.execute(f'''INSERT INTO "{self.schema}".document_files
+            (queue_id,procurement_id,url,url_hash,file_name,download_status,pipeline_generation,
+             canonical_source_document_id,physical_download_key)
+            VALUES (1,329187,'https://fixture/a',%s,'new.zip','PENDING',%s,%s,%s)
+            RETURNING id''', (url_hash,generation,canonical_id,physical_key))
+        return cur.fetchone()[0]
+
+    def _assert_history(self, cur):
+        cur.execute(f'SELECT * FROM "{self.schema}".document_files WHERE pipeline_generation=%s ORDER BY id',
+                    ('S13_V4_EXHAUSTIVE_CONTEXT',))
+        self.assertEqual(cur.fetchall(), self.history)
+        cur.execute(f'''SELECT (SELECT count(*) FROM "{self.schema}".document_processing_results WHERE id=%s AND file_id=%s),
+                               (SELECT count(*) FROM "{self.schema}".document_matches WHERE id=%s AND file_id=%s),
+                               (SELECT count(*) FROM "{self.schema}".download_attempts WHERE id=%s AND file_id=%s)''',
+                    (self.result_id,self.file_id,self.match_id,self.file_id,self.attempt_id,self.file_id))
+        self.assertEqual(cur.fetchone(), (1,1,1))
+        cur.execute(f'''SELECT conname FROM pg_constraint WHERE conrelid IN
+            ('"{self.schema}".document_matches'::regclass,
+             '"{self.schema}".document_processing_results'::regclass) AND contype='f' ''')
+        self.assertEqual(len(cur.fetchall()), 2)
+
+    def test_up_preserves_dirty_v4_history_and_accepts_v5_physical_identity(self):
         self._apply(self.up)
         with self.conn.cursor() as cur:
-            cur.execute(f'''SELECT id,queue_id,procurement_id,url_hash,file_name,local_path,
-                                   file_size_bytes,download_status,pipeline_generation,
-                                   canonical_source_document_id,physical_download_key
-                              FROM "{self.schema}".document_files''')
-            self.assertEqual(cur.fetchall(), [(self.file_id, 1, 329187, 'url-a', 'A.zip',
-                '/fixture/a.zip', 17, 'COMPLETED', 'S13_V4', 12345, 'physical-a')])
-            cur.execute(f'''SELECT (SELECT count(*) FROM "{self.schema}".document_processing_results WHERE id=%s AND file_id=%s),
-                                   (SELECT count(*) FROM "{self.schema}".document_matches WHERE id=%s AND file_id=%s),
-                                   (SELECT count(*) FROM "{self.schema}".download_attempts WHERE id=%s AND file_id=%s)''',
-                        (self.result_id,self.file_id,self.match_id,self.file_id,self.attempt_id,self.file_id))
-            self.assertEqual(cur.fetchone(), (1,1,1))
-            cur.execute(f'''INSERT INTO "{self.schema}".document_files
-                (queue_id,procurement_id,url,url_hash,file_name,download_status,pipeline_generation,
-                 canonical_source_document_id,physical_download_key)
-                VALUES (1,329187,'https://fixture/a','url-a','A-second.zip','PENDING','S13_V4',12345,'physical-b')
-                RETURNING id''')
-            second_id = cur.fetchone()[0]
+            self._assert_history(cur)
+            first = self._insert(cur, 'S13_V5_PHYSICAL_IDENTITY', 'url-a', 12345, 'physical-a')
+            second = self._insert(cur, 'S13_V5_PHYSICAL_IDENTITY', 'url-a', 12345, 'physical-b')
+            self.assertNotEqual(first, second)
             self.conn.commit()
-            cur.execute(f'''SELECT conname,confrelid::regclass::text FROM pg_constraint
-                WHERE conrelid IN ('"{self.schema}".document_matches'::regclass,
-                                   '"{self.schema}".document_processing_results'::regclass)
-                  AND contype='f' ORDER BY conname''')
-            self.assertEqual(len(cur.fetchall()), 2)
             with self.assertRaises(self.psycopg2.errors.UniqueViolation):
-                cur.execute(f'''INSERT INTO "{self.schema}".document_files
-                    (queue_id,procurement_id,url,url_hash,file_name,download_status,pipeline_generation,
-                     physical_download_key) VALUES (1,329187,'https://fixture/x','url-x','X','PENDING','S13_V4','physical-b')''')
+                self._insert(cur, 'S13_V5_PHYSICAL_IDENTITY', 'url-z', 99999, 'physical-b')
             self.conn.rollback()
-            cur.execute(f'SELECT count(*) FROM "{self.schema}".document_files')
+            for key in (None, '', '  '):
+                with self.assertRaises(self.psycopg2.errors.CheckViolation):
+                    self._insert(cur, 'S13_V5_PHYSICAL_IDENTITY', 'url-z', 99999, key)
+                self.conn.rollback()
+            self._assert_history(cur)
+            cur.execute(f'SELECT count(*) FROM "{self.schema}".document_files WHERE pipeline_generation=%s',
+                        ('S13_V5_PHYSICAL_IDENTITY',))
             self.assertEqual(cur.fetchone()[0], 2)
-            self.assertGreater(second_id, self.file_id)
+
+    def test_legacy_uniqueness_remains_enforced_without_physical_uniqueness(self):
+        self._apply(self.up)
+        with self.conn.cursor() as cur:
+            for url_hash, canonical in (('url-a',99999), ('url-new',12345)):
+                with self.assertRaises(self.psycopg2.errors.UniqueViolation):
+                    self._insert(cur, 'S13_V4_EXHAUSTIVE_CONTEXT', url_hash, canonical, 'physical-new')
+                self.conn.rollback()
+            self._insert(cur, 'S13_V4_EXHAUSTIVE_CONTEXT', 'url-new', 99999, 'physical-a')
+            self.conn.rollback()
+            self._assert_history(cur)
 
     def test_down_restores_legacy_constraints_when_compatible(self):
         self._apply(self.up)
@@ -120,22 +150,21 @@ class DocumentFilesIdentityMigrationTests(unittest.TestCase):
                            AND conname IN ('uq_canonical_source_file_gen','uq_file_url_gen') ORDER BY conname''')
             self.assertEqual([r[0] for r in cur.fetchall()],
                              ['uq_canonical_source_file_gen','uq_file_url_gen'])
-            cur.execute(f'SELECT id FROM "{self.schema}".document_files')
-            self.assertEqual(cur.fetchall(), [(self.file_id,)])
+            self._assert_history(cur)
 
     def test_down_refuses_data_loss_when_old_key_cannot_be_restored(self):
         self._apply(self.up)
         with self.conn.cursor() as cur:
-            cur.execute(f'''INSERT INTO "{self.schema}".document_files
-                (queue_id,procurement_id,url,url_hash,file_name,download_status,pipeline_generation,
-                 canonical_source_document_id,physical_download_key)
-                VALUES (1,329187,'https://fixture/a','url-a','A-second.zip','PENDING','S13_V4',12345,'physical-b')''')
+            self._insert(cur, 'S13_V5_PHYSICAL_IDENTITY', 'url-a',12345,'physical-a')
+            self._insert(cur, 'S13_V5_PHYSICAL_IDENTITY', 'url-a',12345,'physical-b')
         self.conn.commit()
         with self.assertRaises(self.psycopg2.errors.RaiseException):
             self._apply(self.down)
         self.conn.rollback()
         with self.conn.cursor() as cur:
-            cur.execute(f'SELECT count(*),count(DISTINCT physical_download_key) FROM "{self.schema}".document_files')
+            self._assert_history(cur)
+            cur.execute(f'SELECT count(*),count(DISTINCT physical_download_key) FROM "{self.schema}".document_files WHERE pipeline_generation=%s',
+                        ('S13_V5_PHYSICAL_IDENTITY',))
             self.assertEqual(cur.fetchone(), (2,2))
             cur.execute(f"SELECT count(*) FROM pg_indexes WHERE schemaname=%s AND indexname='uq_document_files_physical_key_gen'", (self.schema,))
             self.assertEqual(cur.fetchone()[0], 1)
