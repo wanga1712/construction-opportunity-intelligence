@@ -307,3 +307,7 @@ If repository authorization is pending, keep commits on S13, maintain a verified
 `git bundle`, and record `PUBLICATION_STATUS=PENDING_AUTHORIZATION`. Temporary
 GitHub CLI/OAuth authorization is not an approved persistent substitute.
 
+
+### S13 V5 production operation route (WIP-9.4.1)
+
+See `docs/WIP_9_4_1_S13_PRODUCTION_RUNBOOK.md` for exact proposed commands, existing mechanism reuse and scope. The existing S13 read-only psql route is confirmed; only the specific read-only role/backup-tool capability and affected runtime checks are needed. No production grant, backup, service stop, file deployment, DDL or enqueue authority is added by this documentation. Following explicit operator authorization, execute A–E as a single gated operation; no repeated confirmation of already authorized steps. Dispatch is separately authorized. No credential access, sudo configuration change or alternative identity guessing.

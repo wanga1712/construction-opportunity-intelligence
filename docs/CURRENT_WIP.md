@@ -85,6 +85,11 @@ Stage 4 is targeted document acquisition, not exhaustive download. The prior res
 - Canonical integration SHA 19b4e0b4cba1f1e935edc8de76dc76563bc4b353 verified in GitHub. The exact supplemental plan passed live read-only acceptance (21 acquisition + 8 retained, five original completed tasks, no extras). No production writes or deployment.
 - Next action: targeted production readiness preflight only, per the final section of docs/WIP_9_4_1_PHYSICAL_IDENTITY_MIGRATION.md. Do not repeat accepted source reconciliation, S7 access discovery or isolated tests. Production backup execution, writer stop/drain, deployment, migration, dispatch and parsing are separate authorization gates.
 
+### Production operation routes — missing capability checks (2026-12-23)
+
+- Latest operator preflight supplied stop candidates only; no backup, deployment, enqueue or DDL performed. Existing admin read-only psql connection remains confirmed; backup tool permission, actual writer inventory, deployment file mapping and trusted producer invocation remain unverified. Do not declare READY without evidence.
+- Use [S13 production operation runbook](WIP_9_4_1_S13_PRODUCTION_RUNBOOK.md). It specifies exact proposed backup/DDL commands, bounded capability checks, reuse of existing hash-pinned deploy helper and existing producer. The user must explicitly authorize production execution A–E; F dispatch remains separate. Do not repeat generic preflight or accepted source work.
+
 ## Paused work
 
 - **WIP-9.4 — PAUSED / PARTIAL.** Parent restart plan and published components remain preserved. [Historical plan](WIP_9_4_CONTROLLED_RESTART_PLAN.md). The missing category-search implementation and whole-pipeline acceptance gates in that plan are superseded for WIP-9.4.1. Historical 2,196 mismatch, review cases, awarded selector fix and later-stage reconciliation are backlog, not stage-4 blockers.

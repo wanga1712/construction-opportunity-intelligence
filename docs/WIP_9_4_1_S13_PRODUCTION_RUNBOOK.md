@@ -1,0 +1,74 @@
+# WIP-9.4.1 — S13 production operation runbook
+
+Accepted code: `19b4e0b4cba1f1e935edc8de76dc76563bc4b353`. Canonical documentation base: `46208fe7cc901a12ef3277dce8fe876f48dd75d8`. The following is a proposed execution route, not confirmation of OS permissions, backup existence, deployment, or user authorization to execute production changes. S13 execution agent verifies only missing capabilities, then uses a single operator-approved execution window. Do not rediscover S7 or repeat accepted tests.
+
+## A. One-time capability check (read-only)
+
+On S13 use the already confirmed document DB administrative read-only connection, no new identity:
+```bash
+sudo -n -u postgres psql -X -w -v ON_ERROR_STOP=1 -d document_intelligence <<'SQL'
+BEGIN READ ONLY;
+SET LOCAL statement_timeout='30s';
+SELECT current_database(), current_user, r.rolsuper
+FROM pg_roles r WHERE r.rolname=current_user;
+SELECT pg_get_userbyid(c.relowner) AS owner,
+       pg_total_relation_size(c.oid) AS bytes
+FROM pg_class c WHERE c.oid='public.document_files'::regclass;
+SELECT pg_database_size(current_database()) AS database_bytes;
+ROLLBACK;
+SQL
+sudo -n -u postgres pg_dump --version
+pg_restore --version
+df -P /data/tender-documents
+```
+The psql route is already confirmed; the role capability, pg_dump command permission and disk capacity are the new information. If postgres is superuser, no further owner access discovery is necessary. If not superuser, prove actual ownership/DDL authority for the exact objects before proceeding. No DDL test in production. If pg_dump invocation is denied, use an existing authorized administrator to run the exact backup; no new sudo rules. Do not read protected env files or print credentials.
+
+## B. Writer boundary (execution requires explicit approval)
+
+Operator-reported stop candidates:
+```bash
+sudo -n systemctl stop tender-docs-dedup-sweeper.timer tender-docs-retention.timer
+sudo -n systemctl stop tender-docs-band-bronze.service tender-docs-band-gold-1.service \
+  tender-docs-band-gold-2.service tender-docs-band-wood.service \
+  tender-docs-band-silver.service tender-docs-daemon-open-2.service \
+  tender-docs-daemon-open-3.service
+```
+This list is not proof of all writers. Before execution, use systemctl show (ActiveState, SubState, MainPID, WorkingDirectory, FragmentPath; do not print Environment), targeted process and DB activity evidence, and the service registry to include only actual additional document_files writers, active sweeper/retention service instances and admission feeders. Check documented open/awarded daemon units if present. Save prior unit states and restart policy; stop relevant admission/timers first, drain in-flight work, then stop writers. Never reset historical PROCESSING rows to force a zero count. Confirm no live writers, no active retention/dedup jobs and no unreviewed automatically restarting writer. Leave CRM/UI, models and unrelated workloads untouched. If actual writer inventory or stop authority cannot be established, block DDL.
+
+## C. Backup (after drain, before DDL; explicit approval)
+
+Use standard PostgreSQL native tools, not src/services/backup_tables.py (that module backs up unrelated CRM/S7 tables with CREATE TABLE). The preferred backup is a consistent custom-format dump of the entire document_intelligence database to preserve all dependencies. Check disk capacity for dump plus isolated restore as appropriate; if insufficient, stop and obtain approval for a different destination/scope rather than silently reducing the backup. No S7 or CRM database backup required by this migration.
+
+```bash
+set -euo pipefail
+umask 077
+BACKUP="$(mktemp -d /data/tender-documents/wip941-db-backup.XXXXXXXX)"
+sudo -n -u postgres pg_dump -w -Fc -d document_intelligence > "$BACKUP/document_intelligence.dump.partial"
+test -s "$BACKUP/document_intelligence.dump.partial"
+pg_restore --list "$BACKUP/document_intelligence.dump.partial" > "$BACKUP/restore.list"
+mv "$BACKUP/document_intelligence.dump.partial" "$BACKUP/document_intelligence.dump"
+sha256sum "$BACKUP/document_intelligence.dump" > "$BACKUP/SHA256SUMS"
+sha256sum -c "$BACKUP/SHA256SUMS"
+```
+If the target directory is not writable, the authorized administrator selects a restricted existing backup location with sufficient capacity. No chmod/chown of shared directories to work around permissions. Verify the TOC contains schema/data for document_files, document_matches, document_processing_results and download_attempts. Capture pre-DDL schema/index/FK definitions and count/ID-range/reference baselines for these four tables after drain. Capture deterministic row-content fingerprints using server-side streaming/hashing (no raw output into model); post-DDL compare the same snapshot. Restore rehearsal uses the existing disposable PostgreSQL test mechanism (scripts/run_stage4_physical_write_fence_isolated.sh documents cluster setup) or an approved isolated restore target, never the live DB. List/checksum alone do not prove restore success. If restore readiness is not verified, stop before DDL. Keep backups mode 0600/directory 0700; report path/hash/size/status only.
+
+## D. Exact release deployment (after drain; explicit approval)
+
+Reuse the existing hash-pinned file apply/rollback mechanism in `scripts/wip84/deploy_http_boundary.py` (historically HTTP-specific paths/manifest). Do not run that script as-is against its old backup. Reuse its verified hash preconditions, per-file snapshot, atomic replacement and rollback behavior; parameterize the existing helper for this release if needed, not a second parallel deploy system. Stage an explicit file list and immutable bytes from git show at accepted SHA 19b4e0b4cba1f1e935edc8de76dc76563bc4b353. Compare actual runtime destinations (resolve symlinks, confirm effective module paths and owner/permissions), not an assumed copy of the repo. Document runtime /opt/tender_documents_research; CRM runtime /opt/CRM_Streamlit; canonical dev /opt/construction-opportunity-intelligence. Only affected accepted modules and their required dependencies may be deployed. Include the current strict state/result, resolver, router, task pipeline, daemon, queue and factory paths actually required; use the producer from accepted checkout for one-shot dispatch unless its live deployment is explicitly needed. No rsync entire tree, no environment changes, no pip install, no kiosk deployment, no copying uncommitted state_repository.py. Existing unrelated runtime differences require explicit handling; no overwrite by default. Save runtime originals with permissions and before/after hashes, verify all destinations and STOP guard, keep workers stopped, verify imports with existing runtime Python (no service start). The actual file mapping and administrator write capability are still unknown; inspect only affected paths and report concrete discrepancies. Do not use historical scratch setup scripts.
+
+## E. Reviewed migration (after backup and code staging; explicit approval)
+
+From canonical checkout on S13:
+```bash
+cd /opt/construction-opportunity-intelligence
+git show 19b4e0b4cba1f1e935edc8de76dc76563bc4b353:tender_documents_research/database_work/20261223_document_files_physical_identity_up.sql | \
+  sudo -n -u postgres psql -X -w -v ON_ERROR_STOP=1 -d document_intelligence
+```
+Run only with pipefail enabled, after verifying exact SQL hash against the accepted revision, expected current schema, confirmed admin capability, drained writers, verified backup, and scoped deployment ready. Use the approved migration file as a whole; it contains its own transaction. Verify exact index definitions/predicates, validated V5 check, legacy uniqueness replacements, unchanged PK/FKs/counts/content fingerprints and attempts references. Verify startup schema guard and import against actual runtime without opening claims. Keep all writers stopped at the migration acceptance boundary. No old writer restart. Rollback uses the matching accepted down SQL through the same route with writers stopped; if down preflight refuses, preserve data and backups, do not force drop/delete. Roll back code only to a schema-compatible version.
+
+## F. Supplemental dispatch (separately authorized, after migration acceptance)
+
+Existing canonical entrypoint: `src.services.s13_v2_queue_producer.S13V2QueueProducer.enqueue_accepted_primary_download(row, assessment_id, projection, recovery=plan)`. Use the accepted private normalized plan at /home/sergey/wip941_exact_supplemental_recovery_normalized_20261223.json (SHA-256 fae0f3ac231cbcd32da3a3e994efe2f70e87be9d801055e1e00c06678783a4ea). Load actual JSON structure locally, verify totals 5/21/8 and checksum, use current approved PRIMARY/ELIGIBLE authority already consumed by this producer, call only this entrypoint for exact approved five IDs. Never handwrite INSERT, use discovery loop, or reset completed rows. Reuse the existing trusted runtime configuration mechanism for the producer's CRM_DB_* and S13_DOCUMENT_DB_* connections; a one-shot invocation may require a thin CLI wrapper invoking the existing producer with reviewed plan structure. Do not source or print protected env from an unauthorized shell. Actual approved runtime execution route is not confirmed; verify from existing service metadata (paths/identity only) and obtain explicit authorization before invoking any new transient unit or command. No live enqueue as part of migration. After explicit dispatch approval, record exactly five new queue IDs and the embedded recovery manifest_sha256 (not the normalized file hash unless identical). Claim only those five procurement IDs plus embedded manifest hash using DOWNLOAD_ONLY_PROCUREMENT_IDS and DOWNLOAD_ONLY_RECOVERY_MANIFEST_SHA256; require strict V5 DOWNLOAD_ONLY factory. Do not start ordinary workers or parser. No HTTP until separate dispatch gate.
+
+## Acceptance / stop
+The next user-authorized production WIP may combine A–E in one session if all prerequisites pass, without asking for intermediate reconfirmation of already approved steps. Failure of any mandatory gate stops dependent writes. Return exact gate and sanitized error; continue independent authorized checks. No repeated historical audits. F is separate. Until explicit authorization, execute only A and read-only targeted mapping/permission checks in B/D/F, no backup execution, deployment, DDL, service stops or queue writes.
