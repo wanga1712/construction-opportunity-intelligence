@@ -106,6 +106,26 @@ Stage 4 is targeted document acquisition, not exhaustive download. The prior res
 - The authorized narrow S7 grant and verification are complete. The exact supplemental recovery acceptance used the existing V5 resolver and router; no alternate resolver or access route was created.
 - The S7 access blocker is resolved. The accepted supplemental recovery code is integrated and published; production DDL, dispatch, downloads and parsing remain unauthorized.
 
+### Accepted integration — production readiness only (2026-12-23)
+
+- Canonical integration SHA 19b4e0b4cba1f1e935edc8de76dc76563bc4b353 verified in GitHub. The exact supplemental plan passed live read-only acceptance (21 acquisition + 8 retained, five original completed tasks, no extras). No production writes or deployment.
+- Next action: targeted production readiness preflight only, per the final section of docs/WIP_9_4_1_PHYSICAL_IDENTITY_MIGRATION.md. Do not repeat accepted source reconciliation, S7 access discovery or isolated tests. Production backup execution, writer stop/drain, deployment, migration, dispatch and parsing are separate authorization gates.
+
+### Production operation routes — missing capability checks (2026-12-23)
+
+- Latest operator preflight supplied stop candidates only; no backup, deployment, enqueue or DDL performed. Existing admin read-only psql connection remains confirmed; backup tool permission, actual writer inventory, deployment file mapping and trusted producer invocation remain unverified. Do not declare READY without evidence.
+- Use [S13 production operation runbook](WIP_9_4_1_S13_PRODUCTION_RUNBOOK.md). It specifies exact proposed backup/DDL commands, bounded capability checks, reuse of existing hash-pinned deploy helper and existing producer. The user must explicitly authorize production execution A–E; F dispatch remains separate. Do not repeat generic preflight or accepted source work.
+
+### Production transition A–E — AUTHORIZED (2026-12-23)
+
+Operator explicit approval received 2026-12-23 for WIP-9.4.1 production transition A–E in this runbook, at documentation revision 47bcf3591911060a60c512db7a9bc5f3b91ad174 and accepted application revision 19b4e0b4cba1f1e935edc8de76dc76563bc4b353. Scope includes one-time administrative capability checks, relevant admission/timer pause, writer drain/stop, verified database backup and isolated restore rehearsal, exact hash-pinned accepted-file deployment, reviewed V5 up migration and post-migration integrity verification (matching down rollback only if needed and compatible). No extra approval between passed gates. If a prerequisite fails, stop dependent operations and report concrete evidence; preserve unrelated work and data. No schema changes outside reviewed migration, new roles or grants, credentials changes, sudo configuration, queue insertion, HTTP downloads, parser, ordinary worker restart, or unrelated service changes. F remains explicitly unauthorized. Finish with all affected writers safely stopped and report actual service state, backup/restore evidence, deployed hashes and schema verification. Permission is not evidence of successful execution.
+
+Use docs/WIP_9_4_1_S13_PRODUCTION_RUNBOOK.md. This supersedes earlier preparation-only/no-production language solely for the exact approved transition. Production execution not yet reported.
+
+### Production transition partial — targeted continuation (2026-12-23)
+
+A/B accepted; backup exists and four restored table data fingerprints/counts/ranges match. C schema catalog mismatch details missing; D four dirty resolved runtime files blocked exact deployment; E not run. The seven workers and three timers remain stopped per operator report. See the final continuation block of docs/WIP_9_4_1_S13_PRODUCTION_RUNBOOK.md. Resolve only those two blockers, then finish the existing A–E authorization if all gates pass. No full data restore repetition without new evidence, no destructive runtime sync, no enqueue/download/parse or unauthorized restart. Production downtime is active, prioritize bounded resolution.
+
 ## Paused work
 
 - **WIP-9.4 — PAUSED / PARTIAL.** Parent restart plan and published components remain preserved. [Historical plan](WIP_9_4_CONTROLLED_RESTART_PLAN.md). The missing category-search implementation and whole-pipeline acceptance gates in that plan are superseded for WIP-9.4.1. Historical 2,196 mismatch, review cases, awarded selector fix and later-stage reconciliation are backlog, not stage-4 blockers.
