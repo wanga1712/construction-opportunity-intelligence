@@ -95,6 +95,43 @@ class Stage4PhysicalIdentityTests(unittest.TestCase):
             self.assertEqual(len(result.files), 2)
             self.assertEqual(result.metrics["archives"], 2)
 
+    def test_identical_duplicate_multipart_sets_extract_without_merging_source_identity(self):
+        links = [
+            ("url-a1", "Project.part1.rar", 501, "physical-a1"),
+            ("url-a2", "Project.part2.rar", 502, "physical-a2"),
+            ("url-b1", "Project.part1.rar", 503, "physical-b1"),
+            ("url-b2", "Project.part2.rar", 504, "physical-b2"),
+        ]
+        payloads = {
+            "url-a1": b"identical-volume-1", "url-b1": b"identical-volume-1",
+            "url-a2": b"identical-volume-2", "url-b2": b"identical-volume-2",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            d = self.make_downloader(tmp, payloads)
+            calls = []
+            def fake_unrar(cmd, check, stdout, stderr):
+                archive = Path(cmd[4])
+                calls.append((archive.name, archive.parent, {x.name for x in archive.parent.iterdir()}))
+                out = Path(cmd[5].rstrip("/")) / "member.txt"
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(b"same nested member")
+                return type("Result", (), {"returncode": 0, "stderr": b""})()
+            with patch("tender_documents_research.document_processor.archive_extractor.subprocess.run", side_effect=fake_unrar):
+                result = d.download_and_extract(93, links)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual([x[2] for x in calls], [
+                {"Project.part1.rar", "Project.part2.rar"},
+                {"Project.part1.rar", "Project.part2.rar"},
+            ])
+            self.assertNotEqual(calls[0][1], calls[1][1])
+            self.assertEqual(len(result.files), 2)
+            self.assertNotEqual(result.files[0].parent, result.files[1].parent)
+            source_files = list((Path(tmp) / "93" / "sources").glob("*/Project.part*.rar"))
+            self.assertEqual(len(source_files), 4)
+            self.assertEqual(len({x.parent for x in source_files}), 4)
+            self.assertEqual(result.metrics["unique_nested_files"], 1)
+            self.assertEqual(result.metrics["repeated_nested_files"], 1)
+
     def test_successful_rar_retry_returns_previously_extracted_members(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

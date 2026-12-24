@@ -2,15 +2,14 @@
 
 ## WIP-9.4.2 — 25-procurement DOWNLOAD_ONLY control batch (2026-12-24)
 
-**Status: IN_PROGRESS — 8/25 completed, 1 exact RAR retry required, 16 pending.** Scope is pinned to manifest `/home/sergey/wip942_control_batch_20261224.json`, SHA-256 `c9460a27f51174170febe01c832f1559b7cc80b1b0924eace96c09d62d411ae8`; exactly 25 procurement IDs, 135 selected source documents and 140 deferred links. Medal distribution: GOLD 6, SILVER 6, BRONZE 6, WOOD 7. Queue ID snapshot: `/home/sergey/wip942_queue_ids_20261224.json`, SHA-256 `ea0fecdc508abe6af488a3674526034b06c43be75a9702e90105a9cd6c9e7a52`.
+**Status: IN_PROGRESS  13/25 completed; one addressable failure stopped the batch before further claims.** Scope is pinned to manifest `/home/sergey/wip942_control_batch_20261224.json`, SHA-256 `c9460a27f51174170febe01c832f1559b7cc80b1b0924eace96c09d62d411ae8`; exactly 25 procurement IDs, 135 selected source documents and 140 deferred links. Medal distribution: GOLD 6, SILVER 6, BRONZE 6, WOOD 7. Queue ID snapshot: `/home/sergey/wip942_queue_ids_20261224.json`, SHA-256 `ea0fecdc508abe6af488a3674526034b06c43be75a9702e90105a9cd6c9e7a52`.
 
 - One standard V5 DOWNLOAD_ONLY worker at a time; RUN_ONCE=1, BATCH_SIZE=1 and the accepted existing parallelism, throttling, backpressure, storage and systemd slice settings are unchanged. No parser, category search, legacy worker, or procurement outside this manifest has run.
-- First eight one-shot jobs completed. Ninth queue row 379867 / procurement 489345 failed twice in RAR extraction. The cause was confirmed: bare `.rar` and segmented `.partNN.rar` had the same grouping stem, separating volumes from their extraction directory. Existing modules `Downloader._rar_group_stem` and V5 `ArchiveExtractor._extract_isolated` were corrected; a successful isolated RAR retry now returns existing members, while failed `unrar` does not accept stale partial output.
-- Targeted physical identity tests passed 8/8; `py_compile` passed. On already downloaded local artifacts, the fix extracted all 21 source RAR files as six isolated groups, producing 316 nested files / 889,402,317 bytes. No additional HTTP transfer was made by this check.
-- Before continuing, publish the scoped fix, sync the two runtime modules with rollback copies, perform one exact retry of queue ID 379867, then resume only if it completes. Preserve attempt history. Stop on any new systemic failure.
-- Existing queue history: eight COMPLETED, one FAILED (379867; attempt_count 2 before address-only retry), sixteen PENDING, none PROCESSING. No active batch worker.
-- No final batch performance or completeness result is claimed until all 25 jobs pass. System samples for the first eight jobs were not retained by the existing run evidence; report this telemetry limitation if those samples cannot be recovered.
-
+- Queue row 379867 / procurement 489345 was retried after the published RAR grouping fix and completed; it reused the saved volumes and extracted 310 members. The batch advanced to 13 completed jobs.
+- Pass 14 stopped safely on queue row 379872 / procurement 488920: two physical source records each provided a same-named two-volume RAR set. Every corresponding volume pair has matching SHA-256, but separate V5 source directories prevented the extractor from seeing companions. All eight HTTP transfers succeeded; no other task was claimed after this failure.
+- Added a narrowly scoped extraction view for duplicate multipart sets only when every corresponding volume SHA-256 matches and the volume sequence is complete. It copies checksum-proven volumes to a temporary directory per entry point; source records, physical keys and source files remain separate. The updated physical-identity suite passed 9/9 and py_compile passed. Publication, runtime sync, and address-only retry of queue row 379872 are still required before continuing.
+- Queue history at checkpoint: 13 COMPLETED, 1 FAILED (379872; attempt_count 1), 11 PENDING, none PROCESSING. No active batch worker.
+- No final batch performance or completeness result is claimed until all 25 jobs pass. System samples for passes 19 were not retained; ongoing system telemetry covers only the continuation window. Report this limitation in the final metrics.
 
 ## WIP-9.4.1 — final DOWNLOAD_ONLY recovery acceptance (2026-12-24)
 

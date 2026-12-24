@@ -3,6 +3,7 @@ import hashlib
 import zipfile
 import re
 import shutil
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -354,6 +355,10 @@ class Downloader:
         # Этап 2: каждый архив распаковывается в собственный каталог вложений.
         files: List[Path] = []
         extracted_paths: List[Path] = []
+        # Separate source IDs retain separate V5 paths. For duplicate multipart
+        # RAR sets, expose checksum-proven identical volumes to each extraction
+        # in a temporary directory instead of merging source files.
+        verified_rar_groups = self._verified_duplicate_multipart_rar_groups(raw_files)
         for f in raw_files:
             canonical_id, phys_key, u_hash, parent_url = file_identity_map.get(str(f), (None, None, None, None))
             parent_identity = {}
@@ -366,12 +371,24 @@ class Downloader:
                         physical_download_key=phys_key)}
                 extraction_dir = f.parent / "extracted"
                 extraction_dir.mkdir(parents=True, exist_ok=True)
+                extraction_source = f
+                temporary_group = None
                 try:
+                    companions = verified_rar_groups.get(f)
+                    if companions:
+                        temporary_group = tempfile.TemporaryDirectory(prefix=".rar-verified-", dir=str(f.parent))
+                        group_dir = Path(temporary_group.name)
+                        for volume in companions:
+                            shutil.copy2(volume, group_dir / volume.name)
+                        extraction_source = group_dir / f.name
                     extracted = self.archive_extractor.extract_recursive(
-                        f, extraction_dir, **({"isolate_nested": True} if strict_identity else {}))
+                        extraction_source, extraction_dir, **({"isolate_nested": True} if strict_identity else {}))
                 except (ValueError, OSError, zipfile.BadZipFile) as exc:
                     self.logger.error(f"[{task_id}] Archive extraction failed: {f.name}: {exc}")
                     extracted = []
+                finally:
+                    if temporary_group is not None:
+                        temporary_group.cleanup()
                 if extracted:
                     extracted_paths.extend(extracted)
                     files.extend(extracted)
@@ -453,6 +470,49 @@ class Downloader:
             failures=failures,
             metrics=metrics,
         )
+
+    @staticmethod
+    def _verified_duplicate_multipart_rar_groups(raw_files: List[Path]) -> dict[Path, list[Path]]:
+        """Return extraction views only when duplicate multipart volumes match by SHA-256."""
+        volumes: dict[str, dict[int, list[Path]]] = {}
+        pattern = re.compile(r"^(.+)\.part(\d+)\.rar$", re.IGNORECASE)
+        for path in raw_files:
+            match = pattern.fullmatch(path.name)
+            if match:
+                stem, number = match.group(1).lower(), int(match.group(2))
+                volumes.setdefault(stem, {}).setdefault(number, []).append(path)
+
+        result: dict[Path, list[Path]] = {}
+        for by_number in volumes.values():
+            entries = by_number.get(1, [])
+            if len(entries) < 2 or sorted(by_number) != list(range(1, max(by_number) + 1)):
+                continue
+            representatives = []
+            safe = True
+            for number in sorted(by_number):
+                members = by_number[number]
+                if len(members) < 2:
+                    safe = False
+                    break
+                hashes = set()
+                for member in members:
+                    digest = hashlib.sha256()
+                    try:
+                        with member.open("rb") as stream:
+                            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                                digest.update(block)
+                    except OSError:
+                        safe = False
+                        break
+                    hashes.add(digest.hexdigest())
+                if not safe or len(hashes) != 1:
+                    safe = False
+                    break
+                representatives.append(members[0])
+            if safe:
+                for entry in entries:
+                    result[entry] = representatives
+        return result
 
     @staticmethod
     def _is_rar_part(path: Path) -> bool:
