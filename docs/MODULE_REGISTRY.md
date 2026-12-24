@@ -48,4 +48,4 @@ Measured canary: 20 successful HTTP transfers, 463,001,296 new bytes, 372.939s s
 
 ## WIP-9.4.3 DOWNLOAD_ONLY automatic recovery  2026-12-24
 
-The existing DocumentProcessorDaemon is the recovery/telemetry owner; QueueRepository owns claim leases, attempt caps/backoff, task history, and persisted samples. No recovery daemon, queue, schema or alternate selector was added. Existing DocumentRouter selection and SOFT_SKIP remain unchanged. Runtime sync for the accepted patch is pending until publication.
+The existing DocumentProcessorDaemon is the recovery/telemetry owner; QueueRepository owns claim leases, attempt caps/backoff, task history, and persisted samples. No recovery daemon, queue, schema or alternate selector was added. Existing DocumentRouter selection and SOFT_SKIP remain unchanged. Published at d4cf8c5eb8360a538260590f1dfd73fc2149f31c and synchronized into the inactive service import tree. Runtime hashes and rollback copies are recorded in CURRENT_WIP.md.
