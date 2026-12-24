@@ -19,7 +19,7 @@ class ProcessingStateRepository(ABC):
     def ensure_download_file(self, queue_id, procurement_id, table_source, url, url_hash, file_name, source_id=None): ...
 
     @abstractmethod
-    def get_file_status(self, procurement_id, table_source, file_name, url_hash): ...
+    def get_file_status(self, procurement_id, table_source, file_name, url_hash, physical_download_key=None, source_id=None): ...
 
     @abstractmethod
     def mark_file_status(self, procurement_id, table_source, file_name, url_hash, status, worker_id=None): ...
@@ -65,8 +65,8 @@ class LegacyStateRepository(ProcessingStateRepository):
     def ensure_download_file(self, queue_id, procurement_id, table_source, url, url_hash, file_name, source_id=None):
         del queue_id, procurement_id, table_source, url, url_hash, file_name, source_id
 
-    def get_file_status(self, procurement_id, table_source, file_name, url_hash):
-        del url_hash
+    def get_file_status(self, procurement_id, table_source, file_name, url_hash, physical_download_key=None, source_id=None):
+        del url_hash, physical_download_key, source_id
         return self.registry.get_processed_status(procurement_id, table_source, file_name)
 
     def mark_file_status(self, procurement_id, table_source, file_name, url_hash, status, worker_id=None):
@@ -150,22 +150,8 @@ class S13V2StateRepository(ProcessingStateRepository):
                     (procurement_id, physical_download_key, self.pipeline_generation)
                 )
                 row = cur.fetchone()
-            if row is None and canonical_source_document_id is not None:
-                cur.execute(
-                    """SELECT id FROM document_files WHERE procurement_id=%s AND canonical_source_document_id=%s
-                         AND pipeline_generation=%s LIMIT 1""",
-                    (procurement_id, canonical_source_document_id, self.pipeline_generation)
-                )
-                row = cur.fetchone()
-            
-            # If not found, check by url_hash
-            if row is None and url_hash:
-                cur.execute(
-                    """SELECT id FROM document_files WHERE url_hash=%s AND pipeline_generation=%s
-                         AND (physical_download_key IS NULL OR %s IS NULL OR physical_download_key=%s) LIMIT 1""",
-                    (url_hash, self.pipeline_generation, physical_download_key, physical_download_key)
-                )
-                row = cur.fetchone()
+            # Never merge rows through canonical ID or URL hash: both can identify
+            # multiple physical attachments. Exact physical_download_key above is authoritative.
 
             if row is not None:
                 # Update existing row
@@ -196,18 +182,22 @@ class S13V2StateRepository(ProcessingStateRepository):
                 )
         conn.commit()
 
-    def get_file_status(self, procurement_id, table_source, file_name, url_hash):
-        del procurement_id, table_source, file_name
-        if not url_hash:
+    def get_file_status(self, procurement_id, table_source, file_name, url_hash, physical_download_key=None, source_id=None):
+        del table_source, file_name
+        # URL and canonical IDs are not physical identities. Without a physical key
+        # we deliberately decline reuse rather than selecting an ambiguous row.
+        if not url_hash or not physical_download_key:
             return None
         row = self._one(
             """SELECT f.download_status, f.local_path, f.physical_download_key,
                       EXISTS (SELECT 1 FROM document_files other
                                WHERE other.local_path=f.local_path AND other.id<>f.id
-                                 AND other.physical_download_key IS DISTINCT FROM f.physical_download_key
+                                 AND (other.physical_download_key IS DISTINCT FROM f.physical_download_key
+                                      OR other.source_id IS DISTINCT FROM f.source_id)
                                  AND f.local_path IS NOT NULL), f.canonical_source_document_id
-                 FROM document_files f WHERE f.url_hash=%s AND f.pipeline_generation=%s LIMIT 1""",
-            (url_hash, self.pipeline_generation),
+                 FROM document_files f WHERE f.procurement_id=%s AND f.physical_download_key=%s
+                   AND f.pipeline_generation=%s LIMIT 1""",
+            (procurement_id, physical_download_key, self.pipeline_generation),
         )
         return tuple(row) if row else None
 
@@ -218,8 +208,8 @@ class S13V2StateRepository(ProcessingStateRepository):
         conn = self._get_conn()
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE document_files SET download_status=%s, worker_id=COALESCE(%s, worker_id) WHERE url_hash=%s AND pipeline_generation=%s",
-                (status.upper(), worker_id, url_hash, self.pipeline_generation),
+                "UPDATE document_files SET download_status=%s, worker_id=COALESCE(%s, worker_id) WHERE procurement_id=%s AND url_hash=%s AND pipeline_generation=%s AND (SELECT count(*) FROM document_files d WHERE d.procurement_id=%s AND d.url_hash=%s AND d.pipeline_generation=%s)=1",
+                (status.upper(), worker_id, procurement_id, url_hash, self.pipeline_generation, procurement_id, url_hash, self.pipeline_generation),
             )
             if cur.rowcount != 1:
                 conn.rollback()
@@ -239,8 +229,8 @@ class S13V2StateRepository(ProcessingStateRepository):
                     """UPDATE document_files SET download_status=%s, error_message=%s,
                               local_path=COALESCE(%s,local_path), file_size_bytes=COALESCE(%s,file_size_bytes),
                               downloaded_at=CASE WHEN %s THEN COALESCE(downloaded_at,NOW()) ELSE downloaded_at END
-                       WHERE url_hash=%s AND pipeline_generation=%s""",
-                    ("COMPLETED" if success else "FAILED", error_message, str(local_path) if local_path else None, file_size, success, url_hash, self.pipeline_generation),
+                       WHERE procurement_id=%s AND url_hash=%s AND pipeline_generation=%s AND (SELECT count(*) FROM document_files d WHERE d.procurement_id=%s AND d.url_hash=%s AND d.pipeline_generation=%s)=1""",
+                    ("COMPLETED" if success else "FAILED", error_message, str(local_path) if local_path else None, file_size, success, procurement_id, url_hash, self.pipeline_generation, procurement_id, url_hash, self.pipeline_generation),
                 )
             else:
                 cur.execute(
@@ -258,8 +248,8 @@ class S13V2StateRepository(ProcessingStateRepository):
         conn = self._get_conn()
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT id FROM document_files WHERE url_hash=%s AND pipeline_generation=%s LIMIT 1",
-                (url_hash, self.pipeline_generation),
+                "SELECT id FROM document_files WHERE procurement_id=%s AND url_hash=%s AND pipeline_generation=%s AND (SELECT count(*) FROM document_files d WHERE d.procurement_id=%s AND d.url_hash=%s AND d.pipeline_generation=%s)=1 LIMIT 1",
+                (procurement_id, url_hash, self.pipeline_generation, procurement_id, url_hash, self.pipeline_generation),
             )
             row = cur.fetchone()
             file_id = row[0] if row else None

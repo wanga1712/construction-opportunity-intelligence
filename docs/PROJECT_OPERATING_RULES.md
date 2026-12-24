@@ -307,3 +307,13 @@ If repository authorization is pending, keep commits on S13, maintain a verified
 `git bundle`, and record `PUBLICATION_STATUS=PENDING_AUTHORIZATION`. Temporary
 GitHub CLI/OAuth authorization is not an approved persistent substitute.
 
+
+## WIP-9.4.1 accepted DOWNLOAD_ONLY runtime controls (2026-12-24)
+
+For the accepted five-ID recovery canary, the runtime authority was /opt/tender_documents_research, OS user sergey, WorkingDirectory /opt/tender_documents_research, and the installed .venv interpreter. Use the existing document runtime and modules listed in docs/MODULE_REGISTRY.md; do not substitute a client or parallel queue.
+
+The run used PROCESSING_BACKEND=S13_V4, DOCUMENT_PROCESSING_MODE=DOWNLOAD_ONLY, RUN_ONCE=1, and the strict DOWNLOAD_ONLY_PROCUREMENT_IDS=329187,473936,486451,486664,486242 fence bound to manifest SHA-256 fe9e03d2be36a07dae69308e0e6957a9d82c6f90741b492224d5ac696dc68369. One worker was started for each sequential pass. No legacy worker, parser, matcher, category search or broader batch was started.
+
+Observed HTTP and load controls: MAX_ACTIVE_DOWNLOADS=4 for the canary (shared PostgreSQL advisory slots in concurrency_manager.py); DOWNLOAD_START_PARALLEL=1; DOWNLOAD_STAGGER_INTERVAL_MS=5000. The HTTP client retains its shared request gate and transport boundary, EIS guard, TLS/session setup, retry/backoff, and explicit direct/EIS timeouts. With no timeout overrides in the loaded runtime configuration, defaults are EIS connect/read 75/300 seconds and direct connect/read 20/120 seconds. Existing queue lease/heartbeat and download retry policy remain in queue_repository.py and daemon.py. Do not raise limits or bypass the gate for a recovery retry.
+
+These values document the accepted run, not a generic authorization for other IDs. The 25-procurement control batch is a separate stage and requires its own approved manifest and WIP. Historical log and telemetry gaps (peak disk, peak network throughput and CRM response latency) must be reported as unavailable; they must not be estimated from aggregate transfer totals.

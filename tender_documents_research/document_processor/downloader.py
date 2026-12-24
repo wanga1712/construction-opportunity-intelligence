@@ -106,6 +106,10 @@ class Downloader:
         )
         self.document_router = DocumentRouter()
         self.download_coordinator = DownloadCoordinator(self.db_alias)
+        # Bind the existing EIS boundary without taking a second concurrency slot.
+        request_guard = getattr(self.download_coordinator, "request_guard", None)
+        if callable(request_guard):
+            self.http_client.set_request_gate(request_guard)
 
     def _resolve_approved_storage_root(self) -> Optional[Path]:
         if os.getenv("PROCESSING_BACKEND") not in ("S13_V2", "S13_V4"):
@@ -475,6 +479,9 @@ class Downloader:
                              source_id: Optional[int] = None,
                              canonical_source_document_id: Optional[int] = None,
                              physical_download_key: Optional[str] = None) -> Tuple[List[Path], Optional[DownloadFailure], Optional[int], Optional[str], Optional[str]]:
+        # V5 passes an isolated directory for each physical source. The HTTP client
+        # writes directly into it, so create it before the request can complete.
+        task_dir.mkdir(parents=True, exist_ok=True)
         self.logger.debug(f"[{task_id}] Обработка ссылки: {url} (имя из БД: {db_file_name})")
 
         url_derived_name = self.http_client.sanitize_name(self.http_client.predict_filename(url))

@@ -1,5 +1,31 @@
 # Current WIP authority
 
+## WIP-9.4.1 — final DOWNLOAD_ONLY recovery acceptance (2026-12-24)
+
+**Status: accepted, 29/29 source documents available.** This record supersedes the earlier WIP entries that said production dispatch/download was not authorized; those entries remain historical snapshots.
+
+- Exact scope: procurement IDs 329187 (SILVER), 473936 (SILVER), 486451 (GOLD), 486664 (BRONZE), 486242 (WOOD). Manifest: /home/sergey/wip941_exact_supplemental_recovery_normalized_20261223.json; SHA-256 fae0f3ac231cbcd32da3a3e994efe2f70e87be9d801055e1e00c06678783a4ea; internal fence fe9e03d2be36a07dae69308e0e6957a9d82c6f90741b492224d5ac696dc68369.
+- Five supplemental V5 DOWNLOAD_ONLY one-shot jobs (queue IDs 379854, 379855, 379857, 379858, 379856 respectively by procurement order above) all completed. All five original jobs remain COMPLETED. Per ID acquired + retained: 329187 7+1; 473936 4+0; 486451 5+2; 486664 3+3; 486242 2+2. No extra source documents selected.
+- Exact manifest verification: 21/21 acquisition files are on disk with expected size and V5 physical identity; 8/8 retained records match their approved physical identity. Result 29/29; missing or ambiguous 0. Archive inventory: 18 source archives (11 RAR volumes and 7 ZIP); two multipart RAR sets are complete. Across extraction: 197 unique nested files, 16 repeated members; V5 physical keys and paths are unique across 234 V5 rows, no path collisions. Existing retained files were reused; they were not downloaded again.
+- Network metrics for this canary window: 20 successful HTTP transfers, 463,001,296 newly transferred bytes, 372.939 seconds summed network duration, 1.24 MB/s average (about 9.93 Mbps), 0 retries and 0 failed attempts. One saved RAR volume was reused (47,185,920 bytes, no network transfer). Total source-file size including that reused volume: 510,187,216 bytes.
+- Queue age from task creation to first start: 35,039.642–35,589.857 seconds; workers claimed immediately when each one-shot began. Per-job elapsed: 486451 71.335s; 329187 92.213s; 473936 20.806s; 486664 20.213s; 486242 10.954s. Active processing total 215.521s, mean 43.104s, median 20.806s, max 92.213s, equivalent to 83.5 jobs/hour of worker time. Wall interval from first start to final completion was 561.100s, equivalent to 32.1 jobs/hour including gaps between one-shots.
+- systemd accounted 23.055s CPU total and 3.9 MiB maximum per-job memory peak. Peak disk use, peak network throughput and CRM response latency were not captured by existing canary telemetry and cannot be inferred from aggregate bytes or current state.
+- All five supplemental tasks have zero new parser, matcher or category-search results. No parser, category search, legacy worker or next-25 batch was started. Canary units exited; active canary count is 0 and tender-docs-daemon-open.service is inactive.
+- Targeted acceptance after syncing existing production network modules: py_compile passed; tests.test_download_only_stage4 passed 11/11.
+
+Canonical/runtime file hashes at acceptance:
+`downloader.py` 7b26c857c9d6c34129210a33cfb68ece7a6e7758336491974e6df416798df6eb
+`backends/state_repository.py` a9c1a301f0bef5c90eb91f5fe72daea38b0445173dfa4ba633ef489d5bc36bbd
+`documentation_links_loader.py` 720fc9cbca0e8268e6981f95756c6ebb503cb27d24123b00fa15fcd0b7a9706b
+`http_client.py` 218f26c8b416809fe99e1541c3e1f496192e8a3edd67048bb1f9972dcfa8967a
+`concurrency_manager.py` b67a9318995d5f6778938b5cd65ca1dbd31a6688e1088d2d47937476577d01d5
+`eis_rate_limit_guard.py` e2414082a53db7c94fcab46dcaf0039bc40835a15caafa9a142fe8149fb7f611
+`eis_rate_limit_store.py` 10db45d6d81ebbb0f4e744a3840770fbb33a19e07f9e873fd25d35b8bf31a53d
+`http_start_boundary.py` 596d458054d75fa16e330f895f9ca68f40a470cb92de9095e3a7e93b8489113f
+
+The accepted deployment is a coherent set of runtime modules under /opt/tender_documents_research, user sergey. The canonical source now matches these runtime hashes. The 25-procurement control batch remains a separate stage and was not started.
+
+
 ## WIP-9.4.1 — Stage 4 document download recovery
 
 **Status: IN_PROGRESS — sole active WIP.** User-directed scope correction, 2026-12-21/22. The user requires sequential recovery: restore and accept download first, then parsing in a separate authorized WIP. Mandatory category search is removed from the target pipeline. See [PIPELINE_CONTRACT.md](PIPELINE_CONTRACT.md). This supersedes conflicting gates in the parent WIP and historical plans. No production operation is authorized by this documentation commit.

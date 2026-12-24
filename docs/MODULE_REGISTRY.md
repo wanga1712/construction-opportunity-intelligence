@@ -9,9 +9,9 @@ Checked 2026-12-21. This index uses the approved stage boundaries in `PIPELINE_C
 | PRIMARY qualification | `docs/PIPELINE_CONTRACT.md` stage 3; `docs/PROJECT_OPERATING_RULES.md` runtime authority | `src/services/primary_qualification_v2/` | Full entrypoints and evidence contract not indexed |
 | S13 kiosk monitoring | deploy/s13/kiosk/s13_kiosk_wip92_metrics.py, s13_kiosk_monitoring.py, s13_kiosk_runtime.py, s13_kiosk_main.html | Read-only analytics snapshot; stage queue polling and kiosk rendering | Moscow-local cohort date, daily download counts, generation-aware stage status; production deployment remains separate |
 | Document download | `docs/PIPELINE_CONTRACT.md` stage 4 | `tender_documents_research/document_processor/downloader.py`; `backends/state_repository.py`; `backends/queue_repository.py`; `daemon.py` | DOWNLOAD_ONLY claim fence; source-identity storage/extraction; download metrics; WIP-9.4.1 tests verified |
-| Stage 4 source resolver and document selection | pipeline stage 4; `PROJECT_OPERATING_RULES.md` S7 source route | `tender_documents_research/document_processor/documentation_links_loader.py` (SourceLinksRepository); `document_routing.py` (DocumentRouter); `file_skip_list.py` | Existing canonical entrypoints; V5 source identity review `0efe422f` passed 6/6 by operator report, not yet integrated |
-| Stage 4 download-only producer and claim | pipeline stage 4 | `src/services/s13_v2_queue_producer.py` (enqueue_accepted_primary_download); `tender_documents_research/document_processor/backends/queue_repository.py`; `task_pipeline.py` (prefetch_task) | Existing queue contract extended in supplemental review candidate (not production accepted); see WIP_9_4_1_EXACT_SUPPLEMENTAL_RECOVERY.md |
-| Stage 4 physical storage and validation | pipeline stage 4 | `tender_documents_research/document_processor/backends/physical_state_repository.py`; `downloader.py`; `archive_extractor.py`; `file_validator.py`; `backends/factory.py` | V5 scoped identity migration integrated; 24/24 isolated tests reported. Production not applied |
+| Stage 4 source resolver and document selection | pipeline stage 4; `PROJECT_OPERATING_RULES.md` S7 source route | `tender_documents_research/document_processor/documentation_links_loader.py` (SourceLinksRepository); `document_routing.py` (DocumentRouter); `file_skip_list.py` | Accepted existing SourceLinksRepository and DocumentRouter; 21 exact acquisition identities plus 8 retained artifacts verified in production canary |
+| Stage 4 download-only producer and claim | pipeline stage 4 | `src/services/s13_v2_queue_producer.py` (enqueue_accepted_primary_download); `tender_documents_research/document_processor/backends/queue_repository.py`; `task_pipeline.py` (prefetch_task) | Existing producer and queue contract accepted; five address-limited RUN_ONCE jobs completed |
+| Stage 4 physical storage and validation | pipeline stage 4 | `tender_documents_research/document_processor/backends/physical_state_repository.py`; `downloader.py`; `archive_extractor.py`; `file_validator.py`; `backends/factory.py` | V5 production schema accepted; exact physical identity and manifest recovery passed 29/29 |
 | Document parsing | pipeline stage 5; existing document/analytic contracts in `docs/` | `tender_documents_research/`, `src/services/document_learning/` | Exact owner and outputs UNVERIFIED |
 | Category search/assignment | `docs/BUSINESS_RULES.md`, `docs/ANALYTIC_CONTOUR_V2_SUBCATEGORY_MODULE.md`, pipeline stage 6 | `src/services/` and `src/domain/`; exact files require targeted verification | Transition and writer mapping UNVERIFIED |
 | Normalization | pipeline stage 7 | `src/services/`, `src/domain/` | Owner/completion contract UNVERIFIED |
@@ -26,3 +26,21 @@ Only one existing module-named document was confirmed in the docs root: `ANALYTI
 - [Document Learning Observation](modules/document-learning-observation.md) — PARTIAL; observation contract, provenance policy, persistence/export helpers and baseline test inspected.
 
 Both documents cite code and Git HEAD; neither establishes complete live DB mappings or service/runtime ownership.
+
+
+
+## Accepted WIP-9.4.1 DOWNLOAD_ONLY runtime map — 2026-12-24
+
+The canonical files below now match the deployed files used by the accepted 29/29 recovery. Runtime remains under /opt/tender_documents_research as user sergey.
+
+| Runtime control | Existing responsible modules | Accepted setting or evidence |
+|---|---|---|
+| Physical source identity, safe storage, file status and completion | document_processor/downloader.py; backends/state_repository.py; backends/physical_state_repository.py | V5 identity; exact manifest fence; one physical key per source file; archive members have isolated paths |
+| Source resolution and selection | document_processor/documentation_links_loader.py; document_routing.py; file_skip_list.py | Existing SourceLinksRepository and DocumentRouter; exact 21 acquisition + 8 retain plan |
+| Queue admission, claim, lease and heartbeat | src/services/s13_v2_queue_producer.py; document_processor/backends/queue_repository.py; daemon.py | Existing producer; S13_V2_DOWNLOAD_ONLY; one RUN_ONCE worker per pass; no mass retry |
+| HTTP request boundary and TLS/session transport | document_processor/http_client.py; http_start_boundary.py | All EIS hops pass through shared request gate and transport boundary; TLS session and redirect handling retained |
+| EIS rate protection and shared state | document_processor/eis_rate_limit_guard.py; eis_rate_limit_store.py | Existing DB-backed guard, Retry-After/cooldown and block cascade; no bypass |
+| Global concurrency, request start and throttling | document_processor/concurrency_manager.py; http_client.py | Canary MAX_ACTIVE_DOWNLOADS=4, DOWNLOAD_START_PARALLEL=1, DOWNLOAD_STAGGER_INTERVAL_MS=5000; measured maximum overlapping transfer attempts=2 |
+| Backpressure and parser boundary | daemon.py; task_pipeline.py | OCR_BACKPRESSURE_ENABLED=1, OCR_CPU_HIGH_WATERMARK=0.9, OCR_BACKPRESSURE_MIN_CONCURRENCY=2; parser and category search were not invoked |
+
+Measured canary: 20 successful HTTP transfers, 463,001,296 new bytes, 372.939s summed network time, 0 retries or failed attempts; 1 saved RAR volume was reused. No peak disk, peak network throughput or CRM response-latency telemetry was recorded. The next 25 procurements were not started.

@@ -1,24 +1,38 @@
-import time
+import contextvars
 import os
-import psycopg2
-from typing import Generator
+import time
 from contextlib import contextmanager
+from typing import Generator
+
+import psycopg2
+
 from utils.logger_config import get_logger
 
+from .eis_rate_limit_guard import get_eis_guard
+
+
+_CURRENT_EIS_CONCURRENCY = contextvars.ContextVar(
+    "current_eis_concurrency", default=0
+)
+
+
+def get_current_eis_concurrency() -> int:
+    return int(_CURRENT_EIS_CONCURRENCY.get() or 0)
+
+
 class DownloadCoordinator:
+    """Server-wide EIS request start throttle and concurrency gate."""
+
     def __init__(self, db_alias: str = "tender_monitor"):
         self.logger = get_logger()
         self.db_alias = db_alias
-        self.max_downloads = int(os.getenv("MAX_ACTIVE_DOWNLOADS", "6"))
-        self.stagger_interval = float(os.getenv("DOWNLOAD_STAGGER_INTERVAL_MS", "2500")) / 1000.0
-        # For advisory lock we need a direct psycopg2 connection since we might need to block.
-        # Alternatively, we just open a fresh connection here for the duration of the download.
-        self._conn = None
+        self.max_downloads = int(os.getenv("MAX_ACTIVE_DOWNLOADS", "2"))
+        self.stagger_interval = (
+            float(os.getenv("DOWNLOAD_STAGGER_INTERVAL_MS", "5000")) / 1000.0
+        )
+        self.guard = get_eis_guard()
 
     def _get_connection(self):
-        # We parse the DB config from env as it's the simplest way to get an independent connection
-        # to the same DB that holds the lock.
-        # document_intelligence
         if os.getenv("PROCESSING_BACKEND") in ("S13_V2", "S13_V4"):
             host = os.getenv("S13_DOCUMENT_DB_HOST", "localhost")
             dbname = os.getenv("S13_DOCUMENT_DB_NAME", "document_intelligence")
@@ -31,40 +45,29 @@ class DownloadCoordinator:
             user = os.getenv("DB_USER_TENDER", "postgres")
             password = os.getenv("DB_PASSWORD_TENDER", "")
             port = os.getenv("DB_PORT_TENDER", "5432")
-        
         return psycopg2.connect(
             host=host,
             dbname=dbname,
             user=user,
             password=password,
-            port=port
+            port=port,
         )
 
     @contextmanager
     def acquire_slot(self) -> Generator[None, None, None]:
-        """
-        1. Enters global queue (advisory lock 13000)
-        2. Tries to acquire one of the MAX_ACTIVE_DOWNLOADS slots (13001-1300X)
-        3. Releases global queue
-        4. Throttle (staggered start)
-        5. Yield to allow HTTP request
-        6. Finally releases slot (13001-1300X)
-        """
+        """Acquire one global concurrency slot and enforce the shared stagger."""
         conn = None
         acquired_slot = None
         global_queue_locked = False
-        
         try:
             conn = self._get_connection()
             conn.autocommit = True
             with conn.cursor() as cur:
-                # 1. Join the queue to ensure fairness (FIFO via postgres lock)
-                self.logger.debug("DownloadCoordinator: waiting in global queue (lock 13000)...")
+                self.logger.debug(
+                    "DownloadCoordinator: waiting in global queue (lock 13000)..."
+                )
                 cur.execute("SELECT pg_advisory_lock(13000)")
                 global_queue_locked = True
-                self.logger.debug("DownloadCoordinator: entered global queue.")
-
-                # 2. Wait for a free slot
                 while acquired_slot is None:
                     for slot in range(13001, 13001 + self.max_downloads):
                         cur.execute("SELECT pg_try_advisory_lock(%s)", (slot,))
@@ -72,75 +75,106 @@ class DownloadCoordinator:
                             acquired_slot = slot
                             break
                     if acquired_slot is None:
-                        # All slots busy, wait a bit
                         time.sleep(0.5)
-
-                self.logger.debug(f"DownloadCoordinator: acquired slot {acquired_slot}")
-                
-                # 3. Leave the queue
                 cur.execute("SELECT pg_advisory_unlock(13000)")
                 global_queue_locked = False
-
-                # 4. Enforce staggered start
-                self._throttle(cur)
-            
             yield
         finally:
-            # 6. Release slot
             if conn:
                 try:
                     with conn.cursor() as cur:
                         if global_queue_locked:
                             cur.execute("SELECT pg_advisory_unlock(13000)")
                         if acquired_slot:
-                            cur.execute("SELECT pg_advisory_unlock(%s)", (acquired_slot,))
-                except Exception as e:
-                    self.logger.error(f"Error releasing advisory lock: {e}")
+                            cur.execute(
+                                "SELECT pg_advisory_unlock(%s)", (acquired_slot,)
+                            )
+                except Exception as exc:
+                    self.logger.error(f"Error releasing advisory lock: {exc}")
                 finally:
                     conn.close()
 
-    def is_download_subsystem_busy(self) -> bool:
-        """
-        Returns True if all slots are currently taken by other workers.
-        This allows the daemon to pause before claiming a new task.
-        """
+    @contextmanager
+    def request_guard(self, request_type: str = "DOWNLOAD") -> Generator[None, None, None]:
+        """Apply EIS guard around an already slot-protected streamed transfer."""
+        self.guard.ensure_request_allowed(request_type)
+        token = _CURRENT_EIS_CONCURRENCY.set(self.active_slots_count())
+        try:
+            yield
+        finally:
+            _CURRENT_EIS_CONCURRENCY.reset(token)
+
+    @contextmanager
+    def request_slot(self, request_type: str = "DOWNLOAD") -> Generator[None, None, None]:
+        """Guard -> global throttle -> concurrency slot -> HTTP request."""
+        self.guard.ensure_request_allowed(request_type)
+        with self.acquire_slot():
+            # A 429 may have arrived while this worker was waiting for a slot.
+            self.guard.ensure_request_allowed(request_type)
+            token = _CURRENT_EIS_CONCURRENCY.set(self.active_slots_count())
+            try:
+                yield
+            finally:
+                _CURRENT_EIS_CONCURRENCY.reset(token)
+
+    def active_slots_count(self) -> int:
         try:
             conn = self._get_connection()
-            with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT count(*)
-                    FROM pg_locks
-                    WHERE locktype = 'advisory'
-                      AND objid >= 13001
-                      AND objid < 13001 + %s
-                      AND granted = true;
-                """, (self.max_downloads,))
-                active = cur.fetchone()[0]
-                return active >= self.max_downloads
-        except Exception as e:
-            self.logger.error(f"Error checking download subsystem: {e}")
-            return False
-        finally:
-            if 'conn' in locals() and conn:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT count(*)
+                          FROM pg_locks
+                         WHERE locktype = 'advisory'
+                           AND objid >= 13001
+                           AND objid < 13001 + %s
+                           AND granted = true
+                        """,
+                        (self.max_downloads,),
+                    )
+                    return int(cur.fetchone()[0] or 0)
+            finally:
                 conn.close()
+        except Exception as exc:
+            self.logger.error(f"Error checking active download slots: {exc}")
+            return 0
 
-    def _throttle(self, cur):
-        """Enforces the global interval between downloads."""
-        # Use wall time: transaction NOW() predates lock waits and throttle sleeps.
-        # Keep the existing shared row, locks, limits and transaction.
-        cur.execute("BEGIN")
-        cur.execute("SELECT last_start_at FROM download_throttle WHERE id = 1 FOR UPDATE")
-        row = cur.fetchone()
-        if row:
-            last_start = row[0]
-            # Calculate how much time passed since last start
-            cur.execute("SELECT EXTRACT(EPOCH FROM (clock_timestamp() - %s))", (last_start,))
-            elapsed = float(cur.fetchone()[0])
-            
-            if elapsed < self.stagger_interval:
-                sleep_time = self.stagger_interval - elapsed
-                self.logger.debug(f"DownloadCoordinator: throttling for {sleep_time:.2f}s")
-                time.sleep(sleep_time)
-            
-        cur.execute("UPDATE download_throttle SET last_start_at = clock_timestamp() WHERE id = 1")
-        cur.execute("COMMIT")
+    def is_download_subsystem_busy(self) -> bool:
+        return self.active_slots_count() >= self.max_downloads
+
+    def is_eis_blocked(self) -> bool:
+        return self.guard.is_blocked()
+
+    @contextmanager
+    def http_start_slot(self):
+        """Serialize real HTTP starts through headers using the existing row.
+
+        Always wait a full stagger after obtaining the row lock. Thus even a
+        killed predecessor (whose transaction rolls back) cannot compress starts.
+        Bodies stream outside this context; no second limiter or state is used.
+        """
+        conn = self._get_connection()
+        try:
+            conn.autocommit = False
+            with conn.cursor() as cur:
+                cur.execute("SELECT last_start_at FROM download_throttle WHERE id = 1 FOR UPDATE")
+                locked_at = time.monotonic()
+                row = cur.fetchone()
+                if not row or row[0] is None:
+                    raise RuntimeError("Shared download_throttle row unavailable")
+                cur.execute("SELECT EXTRACT(EPOCH FROM (clock_timestamp() - %s))", (row[0],))
+                elapsed = float(cur.fetchone()[0])
+                wait = max(self.stagger_interval, self.stagger_interval - elapsed)
+                deadline = locked_at + wait
+                while time.monotonic() < deadline:
+                    time.sleep(deadline - time.monotonic())
+                # Fail closed if PostgreSQL was lost while sleeping.
+                cur.execute("SELECT 1")
+                try:
+                    yield
+                finally:
+                    cur.execute("UPDATE download_throttle SET last_start_at = clock_timestamp() WHERE id = 1")
+                    conn.commit()
+        finally:
+            conn.close()
