@@ -68,27 +68,68 @@ class Stage4PhysicalIdentityTests(unittest.TestCase):
             self.assertEqual(result.metrics["unique_nested_files"], 1)
             self.assertEqual(result.metrics["repeated_nested_files"], 1)
 
-    def test_multipart_rar_volumes_share_one_source_directory(self):
-        links = [("url-part1", "bundle.part1.rar", 301, "volume-1"),
+    def test_multipart_rar_volumes_share_directory_without_colliding_with_single_rar(self):
+        links = [("url-single", "bundle.rar", 300, "single"),
+                 ("url-part1", "bundle.part1.rar", 301, "volume-1"),
                  ("url-part2", "bundle.part2.rar", 302, "volume-2")]
         dirs = Downloader._link_storage_dirs(Path("/tmp/task"), links)
-        self.assertEqual(dirs[0], dirs[1])
-        payloads = {"url-part1": b"rar-part-1", "url-part2": b"rar-part-2"}
+        self.assertNotEqual(dirs[0], dirs[1])
+        self.assertEqual(dirs[1], dirs[2])
+        payloads = {"url-single": b"single-rar", "url-part1": b"rar-part-1", "url-part2": b"rar-part-2"}
         with tempfile.TemporaryDirectory() as tmp:
             d = self.make_downloader(tmp, payloads)
-            seen_volumes = []
+            seen_groups = []
             def fake_unrar(cmd, check, stdout, stderr):
-                archive_dir = Path(cmd[3]).parent
-                seen_volumes.extend(p.name for p in archive_dir.iterdir() if p.is_file())
-                out = Path(cmd[4].rstrip("/")) / "joined.txt"
+                archive_dir = Path(cmd[4]).parent
+                seen_groups.append({p.name for p in archive_dir.iterdir() if p.is_file()})
+                out = Path(cmd[5].rstrip("/")) / "joined.txt"
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(b"joined volumes")
                 return type("Result", (), {"returncode": 0, "stderr": b""})()
             with patch("tender_documents_research.document_processor.archive_extractor.subprocess.run", side_effect=fake_unrar):
                 result = d.download_and_extract(92, links)
-            self.assertEqual(set(seen_volumes), {"bundle.part1.rar", "bundle.part2.rar"})
-            self.assertEqual([p.read_bytes() for p in result.files], [b"joined volumes"])
-            self.assertEqual(result.metrics["archives"], 1)
+            self.assertEqual(set(map(frozenset, seen_groups)), {
+                frozenset({"bundle.rar"}),
+                frozenset({"bundle.part1.rar", "bundle.part2.rar"}),
+            })
+            self.assertEqual(len(result.files), 2)
+            self.assertEqual(result.metrics["archives"], 2)
+
+    def test_successful_rar_retry_returns_previously_extracted_members(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "bundle.rar"
+            source.write_bytes(b"rar")
+            dest = root / "isolated"
+            extractor = ArchiveExtractor(Mock())
+            calls = []
+            def fake_unrar(cmd, check, stdout, stderr):
+                calls.append(cmd)
+                output = Path(cmd[5].rstrip("/")) / "member.pdf"
+                output.parent.mkdir(parents=True, exist_ok=True)
+                if len(calls) == 1:
+                    output.write_bytes(b"member")
+                return type("Result", (), {"returncode": 0, "stderr": b""})()
+            with patch("tender_documents_research.document_processor.archive_extractor.subprocess.run", side_effect=fake_unrar):
+                first = extractor.extract_recursive(source, dest, isolate_nested=True)
+                second = extractor.extract_recursive(source, dest, isolate_nested=True)
+            self.assertEqual(first, second)
+            self.assertEqual([p.read_bytes() for p in second], [b"member"])
+
+    def test_failed_rar_retry_does_not_accept_preexisting_partial_member(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "bundle.rar"
+            source.write_bytes(b"rar")
+            dest = root / "isolated"
+            member_dir = dest / "members"
+            member_dir.mkdir(parents=True)
+            (member_dir / "partial.pdf").write_bytes(b"partial")
+            extractor = ArchiveExtractor(Mock())
+            failed = type("Result", (), {"returncode": 3, "stderr": b"bad archive"})()
+            with patch("tender_documents_research.document_processor.archive_extractor.subprocess.run", return_value=failed):
+                with self.assertRaises(ValueError):
+                    extractor.extract_recursive(source, dest, isolate_nested=True)
 
     def test_gsfx_nested_in_zip_remains_native_ready_document(self):
         gsfx = self.archive({"Data.xml": "<Estimate/>".encode()})

@@ -113,7 +113,7 @@ class ArchiveExtractor:
         # cleanup may remove it explicitly, but extraction is not that owner.
         return extracted
 
-    def _extract_rar_and_collect(self, rar_path: Path, dest_dir: Path) -> List[Path]:
+    def _extract_rar_and_collect(self, rar_path: Path, dest_dir: Path, *, include_existing: bool = False) -> List[Path]:
         """Запускает unrar на первой части архива. Остальные части (.r01, .r02...)
         unrar найдёт автоматически если они лежат в той же папке."""
         extracted_before: set = set()
@@ -134,7 +134,7 @@ class ArchiveExtractor:
             return []
         try:
             extracted = sorted(
-                (p for p in dest_dir.rglob("*") if p.is_file() and p.resolve() not in extracted_before),
+                (p for p in dest_dir.rglob("*") if p.is_file() and (include_existing or p.resolve() not in extracted_before)),
                 key=lambda p: p.as_posix(),
             )
         except Exception:
@@ -173,9 +173,9 @@ class ArchiveExtractor:
                             raise ValueError(f"missing ZIP member: {member.filename}")
                         raw.append(path)
         elif self._is_rar_entry_point(archive_path):
-            # Existing RAR implementation is retained; a real multipart RAR
-            # acceptance fixture is still required on S13.
-            raw = self._extract_rar_and_collect(archive_path, member_dir)
+            # V5 extracts into a source-isolated member directory. Reuse its
+            # complete contents on a successful idempotent retry.
+            raw = self._extract_rar_and_collect(archive_path, member_dir, include_existing=True)
         else:
             return [archive_path]
         if not raw:

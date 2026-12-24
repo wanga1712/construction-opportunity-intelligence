@@ -1,5 +1,17 @@
 # Current WIP authority
 
+## WIP-9.4.2 — 25-procurement DOWNLOAD_ONLY control batch (2026-12-24)
+
+**Status: IN_PROGRESS — 8/25 completed, 1 exact RAR retry required, 16 pending.** Scope is pinned to manifest `/home/sergey/wip942_control_batch_20261224.json`, SHA-256 `c9460a27f51174170febe01c832f1559b7cc80b1b0924eace96c09d62d411ae8`; exactly 25 procurement IDs, 135 selected source documents and 140 deferred links. Medal distribution: GOLD 6, SILVER 6, BRONZE 6, WOOD 7. Queue ID snapshot: `/home/sergey/wip942_queue_ids_20261224.json`, SHA-256 `ea0fecdc508abe6af488a3674526034b06c43be75a9702e90105a9cd6c9e7a52`.
+
+- One standard V5 DOWNLOAD_ONLY worker at a time; RUN_ONCE=1, BATCH_SIZE=1 and the accepted existing parallelism, throttling, backpressure, storage and systemd slice settings are unchanged. No parser, category search, legacy worker, or procurement outside this manifest has run.
+- First eight one-shot jobs completed. Ninth queue row 379867 / procurement 489345 failed twice in RAR extraction. The cause was confirmed: bare `.rar` and segmented `.partNN.rar` had the same grouping stem, separating volumes from their extraction directory. Existing modules `Downloader._rar_group_stem` and V5 `ArchiveExtractor._extract_isolated` were corrected; a successful isolated RAR retry now returns existing members, while failed `unrar` does not accept stale partial output.
+- Targeted physical identity tests passed 8/8; `py_compile` passed. On already downloaded local artifacts, the fix extracted all 21 source RAR files as six isolated groups, producing 316 nested files / 889,402,317 bytes. No additional HTTP transfer was made by this check.
+- Before continuing, publish the scoped fix, sync the two runtime modules with rollback copies, perform one exact retry of queue ID 379867, then resume only if it completes. Preserve attempt history. Stop on any new systemic failure.
+- Existing queue history: eight COMPLETED, one FAILED (379867; attempt_count 2 before address-only retry), sixteen PENDING, none PROCESSING. No active batch worker.
+- No final batch performance or completeness result is claimed until all 25 jobs pass. System samples for the first eight jobs were not retained by the existing run evidence; report this telemetry limitation if those samples cannot be recovered.
+
+
 ## WIP-9.4.1 — final DOWNLOAD_ONLY recovery acceptance (2026-12-24)
 
 **Status: accepted, 29/29 source documents available.** This record supersedes the earlier WIP entries that said production dispatch/download was not authorized; those entries remain historical snapshots.

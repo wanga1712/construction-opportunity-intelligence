@@ -236,12 +236,12 @@ class Downloader:
         lower = Path(name.replace("\\", "/")).name.lower()
         match = re.fullmatch(r"(.+)\.part(\d+)\.rar", lower)
         if match:
-            return match.group(1), int(match.group(2)) == 1
+            return f"part:{match.group(1)}", int(match.group(2)) == 1
         match = re.fullmatch(r"(.+)\.r(\d{2})", lower)
         if match:
-            return match.group(1), int(match.group(2)) == 0
+            return f"classic:{match.group(1)}", int(match.group(2)) == 0
         if lower.endswith(".rar"):
-            return lower[:-4], True
+            return f"classic:{lower[:-4]}", True
         return None, False
 
     @classmethod
