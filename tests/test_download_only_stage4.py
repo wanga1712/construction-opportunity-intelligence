@@ -110,6 +110,7 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
         for term in ("FROM download_attempts", "queue_wait_ms", "stage_elapsed_ms",
                      "network_duration_ms", "bytes_downloaded", "retry_count", "q.claim_token=%s"):
             self.assertIn(term, sql)
+        self.assertEqual(params[0], 73)
         self.assertEqual(params[-1], "token")
         self.assertEqual(sql.count("%s"), len(params))
         self.assertIn("download_task_attempt_history", sql)
@@ -196,9 +197,10 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
         self.assertIn("CASE WHEN %s AND q.attempt_count < %s THEN 'PENDING'", sql)
         self.assertIn("download_task_attempt_history", sql)
         self.assertEqual(sql.count("%s"), len(params))
-        self.assertTrue(params[0])
-        self.assertEqual(params[2], "FAILED")
-        self.assertTrue(params[4])
+        self.assertEqual(params[0], 73)
+        self.assertTrue(params[1])
+        self.assertEqual(params[3], "FAILED")
+        self.assertTrue(params[5])
         conn.commit.assert_called_once()
 
     def test_task_retry_limit_is_bounded_by_configured_cap(self):
@@ -212,9 +214,10 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
                                               retryable=True)
         sql, params = cur.execute.call_args.args
         self.assertIn("q.attempt_count < %s", sql)
-        self.assertEqual(params[1], 2)
-        self.assertEqual(params[4], 2)
-        self.assertEqual(params[6], 2)
+        self.assertEqual(params[0], 73)
+        self.assertEqual(params[2], 2)
+        self.assertEqual(params[5], 2)
+        self.assertEqual(params[7], 2)
 
     def test_expired_claim_recovery_keeps_allowlist_and_admission_fence(self):
         repository = S13V2QueueRepository({}, pipeline_generation=PIPELINE_DOWNLOAD_ONLY)
@@ -271,6 +274,38 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
         self.assertTrue(call.kwargs["retryable"])
         self.assertFalse(getattr(daemon, "_download_only_halted", False))
         daemon.s13_backend.queue.record_download_telemetry_sample.assert_called()
+
+    def test_terminal_write_logs_original_exception_with_loguru_exception_context(self):
+        daemon = self.make_daemon(Path("/tmp/unused"))
+        failure = RuntimeError("terminal write")
+        failure.pgcode = "40001"
+        daemon.s13_backend.queue.mark_download_terminal.side_effect = failure
+
+        daemon._process_download_only(self.task())
+
+        self.assertTrue(daemon._download_only_halted)
+        daemon.logger.opt.assert_called_once_with(exception=True)
+        logged = daemon.logger.opt.return_value.critical.call_args
+        self.assertIn("RuntimeError", logged.args[1])
+        self.assertIn("40001", logged.args[2])
+
+    def test_queue_write_preserves_primary_error_when_rollback_fails(self):
+        repository = S13V2QueueRepository({}, pipeline_generation=PIPELINE_DOWNLOAD_ONLY)
+        conn = Mock()
+        cur = Mock()
+        cur.__enter__ = Mock(return_value=cur)
+        cur.__exit__ = Mock(return_value=False)
+        conn.cursor.return_value = cur
+        primary = RuntimeError("primary SQL failure")
+        cur.execute.side_effect = primary
+        conn.rollback.side_effect = OSError("rollback connection failure")
+        repository._get_conn = Mock(return_value=conn)
+
+        with self.assertRaises(RuntimeError) as raised:
+            repository.mark_download_terminal(73, "token", "COMPLETED", 2)
+
+        self.assertIs(raised.exception, primary)
+        self.assertTrue(any("rollback connection failure" in note for note in getattr(primary, "__notes__", [])))
 
     def test_telemetry_failure_halts_future_claims_and_terminal_write_failure_is_contained(self):
         daemon = self.make_daemon(Path("/tmp/unused"))

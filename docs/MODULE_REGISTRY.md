@@ -49,3 +49,8 @@ Measured canary: 20 successful HTTP transfers, 463,001,296 new bytes, 372.939s s
 ## WIP-9.4.3 DOWNLOAD_ONLY automatic recovery  2026-12-24
 
 The existing DocumentProcessorDaemon is the recovery/telemetry owner; QueueRepository owns claim leases, attempt caps/backoff, task history, and persisted samples. No recovery daemon, queue, schema or alternate selector was added. Existing DocumentRouter selection and SOFT_SKIP remain unchanged. Published at d4cf8c5eb8360a538260590f1dfd73fc2149f31c and synchronized into the inactive service import tree. Runtime hashes and rollback copies are recorded in CURRENT_WIP.md.
+
+
+## WIP-9.4.4 terminal queue-write fix — 2026-12-24
+
+`document_processor/backends/queue_repository.py` owns DOWNLOAD_ONLY terminal persistence and rollback exception preservation. The queue-ID value is the first SQL argument to `mark_download_terminal`; retry/status/metrics values follow the CTE placeholder order. `document_processor/daemon.py` reports the original terminal write exception through Loguru exception context, including SQLSTATE, and halts claims on a systemic terminal-write failure. Regression coverage is in `tests/test_download_only_stage4.py`. The existing runtime files are hash-identical to canonical and the bounded five-job run completed 80/80 selected source documents; no parser or category search was invoked.

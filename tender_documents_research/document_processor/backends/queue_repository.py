@@ -272,8 +272,8 @@ class S13V2QueueRepository(QueueRepository):
             # Phase D: Commit (releases locks on unclaimed pool rows)
             conn.commit()
             return self._adapt_rows(claimed_rows)
-        except Exception:
-            conn.rollback()
+        except Exception as exc:
+            self._rollback_preserving_error(conn, exc)
             raise
 
     def _claim_download_only(self, worker_id, lane_filter, lane_params):
@@ -355,8 +355,8 @@ class S13V2QueueRepository(QueueRepository):
                 rows = cur.fetchall()
             conn.commit()
             return self._adapt_rows(rows)
-        except Exception:
-            conn.rollback()
+        except Exception as exc:
+            self._rollback_preserving_error(conn, exc)
             raise
 
     def record_download_selection(self, task_id, claim_token, plan):
@@ -377,8 +377,8 @@ class S13V2QueueRepository(QueueRepository):
                 if cur.rowcount != 1:
                     raise RuntimeError(f"DOWNLOAD_ONLY selection claim lost: {task_id}")
             conn.commit()
-        except Exception:
-            conn.rollback()
+        except Exception as exc:
+            self._rollback_preserving_error(conn, exc)
             raise
 
     def heartbeat_download_only(self, task_id, claim_token):
@@ -397,8 +397,8 @@ class S13V2QueueRepository(QueueRepository):
                 if cur.rowcount != 1:
                     raise RuntimeError(f"DOWNLOAD_ONLY heartbeat claim lost: {task_id}")
             conn.commit()
-        except Exception:
-            conn.rollback()
+        except Exception as exc:
+            self._rollback_preserving_error(conn, exc)
             raise
 
     def record_download_telemetry_sample(self, task_id, claim_token, sample):
@@ -419,9 +419,20 @@ class S13V2QueueRepository(QueueRepository):
                 if cur.rowcount != 1:
                     raise RuntimeError(f"DOWNLOAD_ONLY telemetry claim lost: {task_id}")
             conn.commit()
-        except Exception:
-            conn.rollback()
+        except Exception as exc:
+            self._rollback_preserving_error(conn, exc)
             raise
+
+    @staticmethod
+    def _rollback_preserving_error(conn, primary_error):
+        """Keep the queue operation failure primary if rollback also fails."""
+        try:
+            conn.rollback()
+        except Exception as rollback_error:
+            if hasattr(primary_error, "add_note"):
+                primary_error.add_note(
+                    f"Rollback also failed: {type(rollback_error).__name__}: {rollback_error}"
+                )
 
     def mark_download_terminal(self, task_id, claim_token, status, file_count=0, error=None, metrics=None,
                                retryable=False):
@@ -490,15 +501,15 @@ class S13V2QueueRepository(QueueRepository):
                      WHERE q.id=%s AND q.pipeline_generation=%s
                        AND q.research_action='DOWNLOAD_ONLY' AND q.status='PROCESSING'
                        AND q.claim_token=%s
-                """, (retryable,max_attempts,status,retryable,max_attempts,retryable,max_attempts,
-                      error[:2000] if error else None,metadata,int(file_count),metric_counts,status,
+                """, (task_id,retryable,max_attempts,status,retryable,max_attempts,retryable,max_attempts,
+                      error[:2000] if error else None,metadata,int(file_count),metric_counts,
                       status,retryable,error[:2000] if error else None,
                       status,task_id,PIPELINE_DOWNLOAD_ONLY,claim_token))
                 if cur.rowcount != 1:
                     raise RuntimeError(f"DOWNLOAD_ONLY claim lost: {task_id}")
             conn.commit()
-        except Exception:
-            conn.rollback()
+        except Exception as exc:
+            self._rollback_preserving_error(conn, exc)
             raise
 
     @staticmethod

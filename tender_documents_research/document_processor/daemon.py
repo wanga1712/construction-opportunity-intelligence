@@ -752,9 +752,12 @@ class DocumentProcessorDaemon:
         try:
             self.s13_backend.queue.mark_download_terminal(
                 task_id, token, status, file_count, error, metrics=download_metrics, retryable=retryable)
-        except Exception:
+        except Exception as exc:
             self._download_only_halted = True
-            self.logger.critical("[DOWNLOAD_ONLY] Terminal queue write failed; claims halted.", exc_info=True)
+            sqlstate = getattr(exc, "pgcode", None) or getattr(exc, "sqlstate", None) or "none"
+            self.logger.opt(exception=True).critical(
+                "[DOWNLOAD_ONLY] Terminal queue write failed; claims halted. "
+                "exception_type={} sqlstate={}", type(exc).__name__, sqlstate)
             return
         self.logger.info(f"[DOWNLOAD_ONLY][{task_id}] {status}; files={file_count}; retryable={retryable}")
 

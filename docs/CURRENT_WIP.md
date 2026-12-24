@@ -1,5 +1,16 @@
 # Current WIP authority
 
+## WIP-9.4.4 — autonomous DOWNLOAD_ONLY acceptance (2026-12-24)
+
+**Status: PRODUCTION_READY; five of five bounded jobs completed and the canary worker is stopped.** Base canonical HEAD: `223fe94a6e82e36384d20aabc30c15b7d2059358`. The selected canonical changes, tests and this acceptance record are published together.
+
+- Fixed `mark_download_terminal` parameter ordering: the first CTE argument is now the queue ID, so the queue key is no longer compared with the retryable boolean. The observed PostgreSQL error was SQLSTATE `42883`, `bigint = boolean`. Loguru now emits the original exception, SQLSTATE and traceback. Queue rollback handling preserves the primary write exception if rollback itself fails.
+- Targeted `tests.test_download_only_stage4`: 22/22 passed. Existing worker and queue modules were retained; no alternate downloader or recovery path was added.
+- The exact manifest `/home/sergey/wip944_download_only_manifest_20261224.json` matched SHA-256 `285f28ee8712e5737d305bdb90af484bbb8cb61c5897d090d7d51046fff927f9`. Queue IDs 379884–379888 completed for procurements 489558 GOLD (2), 489565 SILVER (7), 489190 BRONZE (62), 489564 WOOD (8), and 489387 WOOD (1): 80/80 selected source documents. All 32 deferred links had zero download attempts and zero file rows.
+- All 80 selected source files are present, marked COMPLETED, and match their stored sizes. The run produced 834 V5 physical file rows including extracted archive members; zero duplicate physical keys were found. Sixteen selected archives completed through the existing extractor.
+- The two jobs whose earlier terminal write had failed were reclaimed through expired-lease recovery and completed. Attempt history contains 89 rows: 80 SUCCESS and 9 SKIPPED reuse results; no failed HTTP attempts or additional retries. Task metrics retain queue wait, network and stage times, bytes and telemetry; 53 telemetry samples were persisted. Total reported network bytes: 3,004,420,921. Previously downloaded files were reused without another HTTP request.
+- Runtime files match canonical SHA-256: `queue_repository.py` `09a2430164b9da04f99a66e5be044ef28ccb5ca6a5ba40a3ec9dff39e63dd3a0`; `daemon.py` `2f85b8c67a883c37cfe564aa0527185af3595810f4b7f32d7bda2e170d0f97b3`. Existing limits were retained (`MAX_ACTIVE_DOWNLOADS=4`, start parallelism 1, 5-second start stagger); no parser or category-search call ran. The transient control worker is inactive.
+
 ## WIP-9.4.3 - automatic DOWNLOAD_ONLY recovery and telemetry (2026-12-24)
 
 **Status: ACCEPTED; published and synchronized to the inactive runtime.** Base: a94c7011059bc96fbfd74ac3f779c50468cfc396. Published code SHA: d4cf8c5eb8360a538260590f1dfd73fc2149f31c. Scope is the existing stage-4 worker/queue; no mass downloads or parsing were run.
