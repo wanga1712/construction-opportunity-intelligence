@@ -2,6 +2,7 @@ import math
 import os
 import shutil
 import time
+import threading
 import urllib3
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, time as dtime
@@ -225,6 +226,8 @@ class DocumentProcessorDaemon:
         Выполняет один цикл: пополнение очереди → скачивание → обработка.
         Возвращает True если были задачи, False если задач нет или ошибка.
         """
+        if self.download_only and getattr(self, "_download_only_halted", False):
+            return False
         self.logger.info("=== Старт цикла демона ===")
         print("run_once_start", flush=True)
 
@@ -278,6 +281,8 @@ class DocumentProcessorDaemon:
                 )
             except Exception as exc:
                 self.logger.error(f"[S13_V2] Queue claim failed: {exc}", exc_info=True)
+                if self.download_only:
+                    self._download_only_halted = True
                 return False
             if not s13_tasks:
                 self.logger.info("[S13_V2] No tasks, sleeping...")
@@ -285,7 +290,9 @@ class DocumentProcessorDaemon:
                 return False
             for _t in s13_tasks:
                 self._process_s13v2_task(_t)
-            return True
+                if self.download_only and getattr(self, "_download_only_halted", False):
+                    break
+            return not (self.download_only and getattr(self, "_download_only_halted", False))
         # ───────────────────────────────────────────────────────────────────────
 
         tasks = []
@@ -611,6 +618,54 @@ class DocumentProcessorDaemon:
             except Exception:
                 pass
 
+    def _record_download_only_telemetry(self, task_id, token):
+        from datetime import datetime, timezone
+        from document_processor.concurrency_manager import get_current_eis_concurrency
+
+        now = time.monotonic()
+        disk_root = Path(os.getenv("DOCUMENT_STORAGE_ROOT") or "/")
+        if not disk_root.exists():
+            disk_root = Path("/")
+        usage = shutil.disk_usage(disk_root)
+        disk = psutil.disk_io_counters()
+        net = psutil.net_io_counters()
+        previous = getattr(self, "_download_telemetry_previous", None)
+        elapsed = max(now - previous["t"], 0.001) if previous else None
+        sample = {
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "cpu_percent": psutil.cpu_percent(interval=None),
+            "ram_used_bytes": psutil.virtual_memory().used,
+            "ram_total_bytes": psutil.virtual_memory().total,
+            "disk_free_bytes": usage.free,
+            "disk_total_bytes": usage.total,
+            "disk_read_bytes": getattr(disk, "read_bytes", None),
+            "disk_write_bytes": getattr(disk, "write_bytes", None),
+            "network_rx_bytes": getattr(net, "bytes_recv", None),
+            "network_tx_bytes": getattr(net, "bytes_sent", None),
+            "http_parallel_requests": get_current_eis_concurrency(),
+        }
+        if previous and elapsed:
+            sample["disk_read_bytes_per_second"] = max(0, (sample["disk_read_bytes"] or 0) - previous["disk_read"]) / elapsed
+            sample["disk_write_bytes_per_second"] = max(0, (sample["disk_write_bytes"] or 0) - previous["disk_write"]) / elapsed
+            sample["network_rx_bytes_per_second"] = max(0, (sample["network_rx_bytes"] or 0) - previous["net_rx"]) / elapsed
+            sample["network_tx_bytes_per_second"] = max(0, (sample["network_tx_bytes"] or 0) - previous["net_tx"]) / elapsed
+        self._download_telemetry_previous = {
+            "t": now, "disk_read": sample["disk_read_bytes"] or 0,
+            "disk_write": sample["disk_write_bytes"] or 0,
+            "net_rx": sample["network_rx_bytes"] or 0, "net_tx": sample["network_tx_bytes"] or 0,
+        }
+        started = time.monotonic()
+        try:
+            self.db.execute_query("tender_monitor", "SELECT 1", fetch=True)
+            sample["crm_select1_ms"] = round((time.monotonic() - started) * 1000, 2)
+            sample["crm_probe_error"] = False
+        except Exception as exc:
+            sample["crm_select1_ms"] = round((time.monotonic() - started) * 1000, 2)
+            sample["crm_probe_error"] = True
+            sample["crm_probe_error_type"] = type(exc).__name__
+        sample["task_id"] = int(task_id)
+        self.s13_backend.queue.record_download_telemetry_sample(task_id, token, sample)
+
     def _process_download_only(self, task: dict) -> None:
         task_id = task["id"]
         token = task.get("claim_token")
@@ -618,14 +673,43 @@ class DocumentProcessorDaemon:
             raise RuntimeError("DOWNLOAD_ONLY task has no claim token")
         status, error, file_count = "FAILED", None, 0
         download_metrics = None
+        stop_telemetry = threading.Event()
+        first_sample_ready = threading.Event()
+        telemetry_failed = []
+        interval = min(60, max(5, int(os.getenv("DOWNLOAD_ONLY_TELEMETRY_INTERVAL_SECONDS", "15"))))
+
+        def maintain_claim_and_sample():
+            while not stop_telemetry.is_set():
+                try:
+                    with queue_write_lock:
+                        self.s13_backend.queue.heartbeat_download_only(task_id, token)
+                        self._record_download_only_telemetry(task_id, token)
+                    first_sample_ready.set()
+                except Exception as exc:
+                    telemetry_failed.append(exc)
+                    first_sample_ready.set()
+                    self._download_only_halted = True
+                    self.logger.error("[DOWNLOAD_ONLY] Heartbeat/telemetry persistence failed; claims halted.", exc_info=True)
+                    return
+                if stop_telemetry.wait(interval):
+                    return
+
+        telemetry_thread = threading.Thread(target=maintain_claim_and_sample,
+                                            name=f"download-only-heartbeat-{task_id}", daemon=True)
+        queue_write_lock = threading.RLock()
+        telemetry_thread.start()
+        first_sample_ready.wait()
+        retryable = False
         try:
             recovery = task.get("stage4_recovery")
             recovery_kwargs = {"recovery": recovery} if recovery is not None else {}
+            def persist_selection(plan):
+                with queue_write_lock:
+                    return self.s13_backend.queue.record_download_selection(task_id, token, plan)
             batch = self.pipeline.prefetch_task(
                 task_id, task.get("contract_number") or "", task["source_table"],
                 procurement_id=task["procurement_id"], source_id=task.get("source_id"),
-                download_plan_callback=lambda plan: self.s13_backend.queue.record_download_selection(
-                    task_id, token, plan), **recovery_kwargs)
+                download_plan_callback=persist_selection, **recovery_kwargs)
             file_count = len(batch.files)
             download_metrics = getattr(batch, "metrics", None)
             if batch.failed_count:
@@ -633,6 +717,10 @@ class DocumentProcessorDaemon:
                     f"{getattr(f, 'error_class', 'UNKNOWN')}:{getattr(f, 'error_message', None) or 'download failed'}"
                     for f in batch.failures)
                 error = f"DOWNLOAD_FAILED: files={file_count}; failed={batch.failed_count}; {reasons}"
+                classes = {str(getattr(f, "error_class", "UNKNOWN")).upper() for f in batch.failures}
+                retryable = "TRANSIENT" in classes
+                if classes.intersection({"UNKNOWN", "SYSTEMIC"}):
+                    self._download_only_halted = True
             elif recovery is not None and (
                     batch.attempted_count != len(recovery["acquire"])
                     or not download_metrics
@@ -650,19 +738,33 @@ class DocumentProcessorDaemon:
             status, error = "NO_LINKS", str(exc)
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
-        # Existing downloader performs bounded per-link attempts. No automatic
-        # queue-wide retry or stale reclaim; retain partial artifacts and history.
-        if download_metrics is None:
-            self.s13_backend.queue.mark_download_terminal(task_id, token, status, file_count, error)
-        else:
+            retryable = isinstance(exc, (TimeoutError, ConnectionError))
+            if type(exc).__name__.startswith(("Operational", "Database", "System")) or isinstance(exc, MemoryError) or any(
+                    term in str(exc).lower() for term in (
+                        "schema", "identity", "manifest", "claim lost", "storage root",
+                        "no space left", "disk full", "database unavailable", "connection pool")):
+                self._download_only_halted = True
+        finally:
+            stop_telemetry.set()
+            telemetry_thread.join()
+        if telemetry_failed:
+            self._download_only_halted = True
+        try:
             self.s13_backend.queue.mark_download_terminal(
-                task_id, token, status, file_count, error, metrics=download_metrics)
-        self.logger.info(f"[DOWNLOAD_ONLY][{task_id}] {status}; files={file_count}")
+                task_id, token, status, file_count, error, metrics=download_metrics, retryable=retryable)
+        except Exception:
+            self._download_only_halted = True
+            self.logger.critical("[DOWNLOAD_ONLY] Terminal queue write failed; claims halted.", exc_info=True)
+            return
+        self.logger.info(f"[DOWNLOAD_ONLY][{task_id}] {status}; files={file_count}; retryable={retryable}")
 
     def run_forever(self) -> None:
         self.logger.info("Демон запущен в режиме непрерывной работы")
         while True:
             self.run_once()
+            if self.download_only and getattr(self, "_download_only_halted", False):
+                self.logger.critical("[DOWNLOAD_ONLY] Systemic error; stopping claims.")
+                break
             time.sleep(self.sleep_seconds)
 
 # ------------------------------------------------------------------

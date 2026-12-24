@@ -37,10 +37,15 @@ The canonical files below now match the deployed files used by the accepted 29/2
 |---|---|---|
 | Physical source identity, safe storage, file status and completion | document_processor/downloader.py; backends/state_repository.py; backends/physical_state_repository.py | V5 identity; exact manifest fence; one physical key per source file; archive members have isolated paths |
 | Source resolution and selection | document_processor/documentation_links_loader.py; document_routing.py; file_skip_list.py | Existing SourceLinksRepository and DocumentRouter; exact 21 acquisition + 8 retain plan |
-| Queue admission, claim, lease and heartbeat | src/services/s13_v2_queue_producer.py; document_processor/backends/queue_repository.py; daemon.py | Existing producer; S13_V2_DOWNLOAD_ONLY; one RUN_ONCE worker per pass; no mass retry |
+| Queue admission, claim, lease, retry and telemetry | src/services/s13_v2_queue_producer.py; document_processor/backends/queue_repository.py; daemon.py | Existing producer and S13_V2_DOWNLOAD_ONLY; lease-fenced heartbeat/recovery; task retries capped at 3 by default (hard max 5), exponential backoff from 60s to 3600s; per-task system/CRM samples and claim-fenced persistence; systemic persistence/queue failures stop further claims |
 | HTTP request boundary and TLS/session transport | document_processor/http_client.py; http_start_boundary.py | All EIS hops pass through shared request gate and transport boundary; TLS session and redirect handling retained |
 | EIS rate protection and shared state | document_processor/eis_rate_limit_guard.py; eis_rate_limit_store.py | Existing DB-backed guard, Retry-After/cooldown and block cascade; no bypass |
 | Global concurrency, request start and throttling | document_processor/concurrency_manager.py; http_client.py | Canary MAX_ACTIVE_DOWNLOADS=4, DOWNLOAD_START_PARALLEL=1, DOWNLOAD_STAGGER_INTERVAL_MS=5000; measured maximum overlapping transfer attempts=2 |
 | Backpressure and parser boundary | daemon.py; task_pipeline.py | OCR_BACKPRESSURE_ENABLED=1, OCR_CPU_HIGH_WATERMARK=0.9, OCR_BACKPRESSURE_MIN_CONCURRENCY=2; parser and category search were not invoked |
 
 Measured canary: 20 successful HTTP transfers, 463,001,296 new bytes, 372.939s summed network time, 0 retries or failed attempts; 1 saved RAR volume was reused. No peak disk, peak network throughput or CRM response-latency telemetry was recorded. The next 25 procurements were not started.
+
+
+## WIP-9.4.3 DOWNLOAD_ONLY automatic recovery  2026-12-24
+
+The existing DocumentProcessorDaemon is the recovery/telemetry owner; QueueRepository owns claim leases, attempt caps/backoff, task history, and persisted samples. No recovery daemon, queue, schema or alternate selector was added. Existing DocumentRouter selection and SOFT_SKIP remain unchanged. Runtime sync for the accepted patch is pending until publication.

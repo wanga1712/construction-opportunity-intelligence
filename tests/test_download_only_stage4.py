@@ -7,6 +7,7 @@ from tender_documents_research.document_processor.daemon import DocumentProcesso
 from tender_documents_research.document_processor.backends.factory import (
     create_processing_backend, STAGE4_ARTIFACT_GENERATION, _verify_stage4_identity_schema,
 )
+from tender_documents_research.document_processor.http_client import HttpFileClient
 from tender_documents_research.document_processor.backends.queue_repository import (
     S13V2QueueRepository, PIPELINE_DOWNLOAD_ONLY,
 )
@@ -31,14 +32,32 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
                     contract_number="C-19", pipeline_generation=PIPELINE_DOWNLOAD_ONLY,
                     research_action="DOWNLOAD_ONLY", claim_token="claim-71")
 
+    def test_http_local_write_failure_is_not_downgraded_to_transport_miss(self):
+        client = HttpFileClient(None, None, Mock())
+        response = MagicMock()
+        response.status_code = 200
+        response.ok = True
+        response.__enter__.return_value = response
+        response.headers = {"Content-Type": "application/pdf"}
+        client._request = Mock(return_value=response)
+        client._write_response = Mock(side_effect=OSError("disk full"))
+        with self.assertRaisesRegex(OSError, "disk full"):
+            client.try_download_direct(Path("/tmp"), "https://example.test/document.pdf")
+        client._request.assert_called_once()
+
     def test_download_only_marks_parse_readiness_without_calling_parser(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "one.pdf"
             path.write_bytes(b"fixture")
             daemon = self.make_daemon(path)
             daemon._process_s13v2_task(self.task())
-            daemon.s13_backend.queue.mark_download_terminal.assert_called_once_with(
-                71, "claim-71", "COMPLETED", 1, None)
+            call = daemon.s13_backend.queue.mark_download_terminal.call_args
+            self.assertEqual(call.args, (71, "claim-71", "COMPLETED", 1, None))
+            self.assertFalse(call.kwargs["retryable"])
+            daemon.s13_backend.queue.record_download_telemetry_sample.assert_called_once()
+            sample = daemon.s13_backend.queue.record_download_telemetry_sample.call_args.args[2]
+            self.assertIn("cpu_percent", sample)
+            self.assertIn("crm_select1_ms", sample)
             daemon.s13_pipeline.process_task.assert_not_called()
             daemon.match_engine.process_text.assert_not_called()
 
@@ -92,6 +111,9 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
                      "network_duration_ms", "bytes_downloaded", "retry_count", "q.claim_token=%s"):
             self.assertIn(term, sql)
         self.assertEqual(params[-1], "token")
+        self.assertEqual(sql.count("%s"), len(params))
+        self.assertIn("download_task_attempt_history", sql)
+        self.assertIn("next_attempt_at=CASE", sql)
         conn.commit.assert_called_once()
         cursor.rowcount = 0
         with self.assertRaises(RuntimeError):
@@ -117,8 +139,9 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
         from tender_documents_research.document_processor.task_pipeline import NoDocumentLinksError
         daemon.pipeline.prefetch_task.side_effect = NoDocumentLinksError("no canonical links")
         daemon._process_s13v2_task(self.task())
-        daemon.s13_backend.queue.mark_download_terminal.assert_called_once_with(
-            71, "claim-71", "NO_LINKS", 0, "no canonical links")
+        call = daemon.s13_backend.queue.mark_download_terminal.call_args
+        self.assertEqual(call.args, (71, "claim-71", "NO_LINKS", 0, "no canonical links"))
+        self.assertFalse(call.kwargs["retryable"])
         daemon.s13_pipeline.process_task.assert_not_called()
 
     def test_partial_batch_is_failed_not_parse_ready(self):
@@ -140,8 +163,9 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
         from tender_documents_research.document_processor.task_pipeline import NoTargetDocumentsError
         daemon.pipeline.prefetch_task.side_effect = NoTargetDocumentsError("deferred")
         daemon._process_s13v2_task(self.task())
-        daemon.s13_backend.queue.mark_download_terminal.assert_called_once_with(
-            71, "claim-71", "SKIPPED_NOT_TARGET", 0, "deferred")
+        call = daemon.s13_backend.queue.mark_download_terminal.call_args
+        self.assertEqual(call.args, (71, "claim-71", "SKIPPED_NOT_TARGET", 0, "deferred"))
+        self.assertFalse(call.kwargs["retryable"])
         daemon.s13_pipeline.process_task.assert_not_called()
 
     def test_canary_allowlist_is_bound_in_claim_sql(self):
@@ -158,6 +182,114 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
         with patch.dict("os.environ", {"DOWNLOAD_ONLY_PROCUREMENT_IDS": ""}):
             with self.assertRaises(RuntimeError):
                 repository.claim_batch(1, 5)
+
+
+    def test_transient_partial_download_is_requeued_without_losing_selection_or_attempt_history(self):
+        repository = S13V2QueueRepository({}, pipeline_generation=PIPELINE_DOWNLOAD_ONLY)
+        conn = MagicMock()
+        cur = conn.cursor.return_value.__enter__.return_value
+        cur.rowcount = 1
+        repository._get_conn = Mock(return_value=conn)
+        repository.mark_download_terminal(73, "token", "FAILED", 1, "TRANSIENT: missing RAR volume",
+                                          metrics={"source_downloaded_documents": 1}, retryable=True)
+        sql, params = cur.execute.call_args.args
+        self.assertIn("CASE WHEN %s AND q.attempt_count < %s THEN 'PENDING'", sql)
+        self.assertIn("download_task_attempt_history", sql)
+        self.assertEqual(sql.count("%s"), len(params))
+        self.assertTrue(params[0])
+        self.assertEqual(params[2], "FAILED")
+        self.assertTrue(params[4])
+        conn.commit.assert_called_once()
+
+    def test_task_retry_limit_is_bounded_by_configured_cap(self):
+        repository = S13V2QueueRepository({}, pipeline_generation=PIPELINE_DOWNLOAD_ONLY)
+        conn = MagicMock()
+        cur = conn.cursor.return_value.__enter__.return_value
+        cur.rowcount = 1
+        repository._get_conn = Mock(return_value=conn)
+        with patch.dict("os.environ", {"DOWNLOAD_ONLY_MAX_TASK_ATTEMPTS": "2"}):
+            repository.mark_download_terminal(73, "token", "FAILED", 0, "TRANSIENT",
+                                              retryable=True)
+        sql, params = cur.execute.call_args.args
+        self.assertIn("q.attempt_count < %s", sql)
+        self.assertEqual(params[1], 2)
+        self.assertEqual(params[4], 2)
+        self.assertEqual(params[6], 2)
+
+    def test_expired_claim_recovery_keeps_allowlist_and_admission_fence(self):
+        repository = S13V2QueueRepository({}, pipeline_generation=PIPELINE_DOWNLOAD_ONLY)
+        conn = MagicMock()
+        cur = conn.cursor.return_value.__enter__.return_value
+        cur.fetchall.return_value = []
+        repository._get_conn = Mock(return_value=conn)
+        with patch.dict("os.environ", {"DOWNLOAD_ONLY_PROCUREMENT_IDS": "19,20"}):
+            repository.claim_batch(8, 25)
+        recovery_sql, recovery_params = cur.execute.call_args_list[0].args
+        self.assertIn("q.pipeline_generation=%s", recovery_sql)
+        self.assertIn("q.category_context->>'admission_state'='ELIGIBLE'", recovery_sql)
+        self.assertIn("q.procurement_id=ANY(%s::bigint[])", recovery_sql)
+        self.assertIn([19, 20], recovery_params)
+        self.assertIn("download_task_attempt_history", recovery_sql)
+        self.assertEqual(recovery_sql.count("%s"), len(recovery_params))
+
+    def test_telemetry_write_is_claim_fenced(self):
+        repository = S13V2QueueRepository({}, pipeline_generation=PIPELINE_DOWNLOAD_ONLY)
+        conn = MagicMock()
+        cur = conn.cursor.return_value.__enter__.return_value
+        cur.rowcount = 1
+        repository._get_conn = Mock(return_value=conn)
+        repository.record_download_telemetry_sample(73, "token", {"cpu_percent": 1.0})
+        sql, params = cur.execute.call_args.args
+        self.assertIn("download_telemetry_samples", sql)
+        self.assertIn("claim_token=%s", sql)
+        self.assertEqual(sql.count("%s"), len(params))
+        conn.commit.assert_called_once()
+
+    def test_permanent_corrupt_archive_failure_does_not_retry_or_stop_other_tasks(self):
+        daemon = self.make_daemon(Path("/tmp/unused"))
+        batch = daemon.pipeline.prefetch_task.return_value
+        batch.files = []
+        batch.failed_count = 1
+        batch.failures = [type("Failure", (), {"error_class": "PERMANENT",
+                                                "error_message": "archive validation failed"})()]
+        daemon._process_download_only(self.task())
+        call = daemon.s13_backend.queue.mark_download_terminal.call_args
+        self.assertEqual(call.args[2], "FAILED")
+        self.assertFalse(call.kwargs["retryable"])
+        self.assertFalse(getattr(daemon, "_download_only_halted", False))
+
+    def test_transient_download_failure_is_retryable_and_other_tasks_can_continue(self):
+        daemon = self.make_daemon(Path("/tmp/unused"))
+        batch = daemon.pipeline.prefetch_task.return_value
+        batch.files = []
+        batch.failed_count = 1
+        batch.failures = [type("Failure", (), {"error_class": "TRANSIENT",
+                                                "error_message": "connection reset"})()]
+        daemon._process_download_only(self.task())
+        call = daemon.s13_backend.queue.mark_download_terminal.call_args
+        self.assertEqual(call.args[2], "FAILED")
+        self.assertTrue(call.kwargs["retryable"])
+        self.assertFalse(getattr(daemon, "_download_only_halted", False))
+        daemon.s13_backend.queue.record_download_telemetry_sample.assert_called()
+
+    def test_telemetry_failure_halts_future_claims_and_terminal_write_failure_is_contained(self):
+        daemon = self.make_daemon(Path("/tmp/unused"))
+        daemon.s13_backend.queue.record_download_telemetry_sample.side_effect = RuntimeError("db telemetry write")
+        daemon._process_download_only(self.task())
+        self.assertTrue(daemon._download_only_halted)
+        daemon.s13_backend.queue.mark_download_terminal.assert_called_once()
+
+        daemon = self.make_daemon(Path("/tmp/unused"))
+        daemon.s13_backend.queue.mark_download_terminal.side_effect = RuntimeError("terminal write")
+        daemon._process_download_only(self.task())
+        self.assertTrue(daemon._download_only_halted)
+
+    def test_systemic_failure_halts_worker_claim_loop(self):
+        daemon = self.make_daemon(Path("/tmp/unused"))
+        daemon.pipeline.prefetch_task.side_effect = RuntimeError("manifest checksum mismatch")
+        daemon._process_download_only(self.task())
+        self.assertTrue(daemon._download_only_halted)
+        daemon.s13_backend.queue.mark_download_terminal.assert_called_once()
 
     def test_legacy_task_never_runs_in_stage4_mode(self):
         daemon = self.make_daemon(Path("/tmp/unused"))

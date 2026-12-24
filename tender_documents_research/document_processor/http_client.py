@@ -199,7 +199,8 @@ class HttpFileClient:
                 return self._write_response(
                     task_dir, url, response, suggested_filename
                 )
-        except (EisRateLimited, EisRateLimitBlocked, PermanentSourceMiss):
+        except (EisRateLimited, EisRateLimitBlocked, PermanentSourceMiss, OSError):
+            # Keep local storage failures visible to DOWNLOAD_ONLY so it stops claiming work.
             raise
         except Exception as exc:
             self.logger.warning(f"Direct download failed: {exc}")
@@ -279,7 +280,8 @@ class HttpFileClient:
                 return self._write_response(
                     task_dir, url, response, suggested_filename
                 )
-        except (EisRateLimited, EisRateLimitBlocked, PermanentSourceMiss):
+        except (EisRateLimited, EisRateLimitBlocked, PermanentSourceMiss, OSError):
+            # Do not disguise disk write failures as ordinary transport misses.
             raise
         except Exception as exc:
             self.logger.warning(f"Proxy download failed: {exc}")

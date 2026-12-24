@@ -301,14 +301,41 @@ class S13V2QueueRepository(QueueRepository):
             lane_filter += " AND q.category_context->'stage4_recovery'->>'manifest_sha256'=%s"
             lane_params = list(lane_params) + [recovery_sha]
         token = uuid.uuid4().hex
+        max_attempts = min(5, max(1, int(os.getenv("DOWNLOAD_ONLY_MAX_TASK_ATTEMPTS", "3"))))
+        lease_seconds = min(900, max(30, int(os.getenv("DOWNLOAD_ONLY_LEASE_SECONDS", "120"))))
         conn = self._get_conn()
         try:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute("""
+                    UPDATE document_processing_queue q
+                       SET status=CASE WHEN q.attempt_count >= %s THEN 'FAILED' ELSE 'PENDING' END,
+                           worker_id=NULL, claim_token=NULL, heartbeat_at=NULL, lease_expires_at=NULL,
+                           completed_at=CASE WHEN q.attempt_count >= %s THEN NOW() ELSE NULL END,
+                           next_attempt_at=CASE WHEN q.attempt_count >= %s THEN NULL
+                             ELSE NOW() + make_interval(secs => LEAST(3600,(60*power(2,GREATEST(q.attempt_count-1,0)))::int)) END,
+                           last_error=COALESCE(q.last_error,'DOWNLOAD_ONLY worker lease expired'),
+                           category_context=COALESCE(q.category_context,'{}'::jsonb) ||
+                             jsonb_build_object('download_worker_recovered_at',NOW(),
+                               'download_worker_recovery_reason','expired_claim') ||
+                             jsonb_build_object('download_task_attempt_history',
+                               COALESCE(q.category_context->'download_task_attempt_history','[]'::jsonb) ||
+                               jsonb_build_array(jsonb_build_object('attempt',q.attempt_count,
+                                 'status',CASE WHEN q.attempt_count >= %s THEN 'FAILED' ELSE 'REQUEUED' END,
+                                 'retryable',q.attempt_count < %s,'error','worker lease expired','recorded_at',NOW())))
+                     WHERE q.status='PROCESSING' AND q.pipeline_generation=%s
+                       AND q.research_action='DOWNLOAD_ONLY'
+                       AND q.lease_expires_at IS NOT NULL AND q.lease_expires_at<=NOW()
+                       AND q.category_context IS NOT NULL
+                       AND q.category_context->>'admission_state'='ELIGIBLE'
+                       AND q.category_context->>'admission_policy_version'='BUSINESS_RESEARCH_ADMISSION_V2'
+                       """ + lane_filter,
+                    (max_attempts,max_attempts,max_attempts,max_attempts,max_attempts,PIPELINE_DOWNLOAD_ONLY,*lane_params))
                 cur.execute(f"""
                     UPDATE document_processing_queue
                        SET status='PROCESSING', worker_id=%s, started_at=NOW(),
                            claimed_at=NOW(), heartbeat_at=NOW(), claim_token=%s,
-                           lease_expires_at=NULL, attempt_count=attempt_count+1
+                           lease_expires_at=NOW() + (%s * interval '1 second'),
+                           attempt_count=attempt_count+1
                      WHERE id IN (
                          SELECT q.id FROM document_processing_queue q
                           WHERE q.status='PENDING'
@@ -324,7 +351,7 @@ class S13V2QueueRepository(QueueRepository):
                               contract_number, queue_lane, pipeline_generation,
                               research_action, research_depth, category_codes, claim_token,
                               category_context->'stage4_recovery' AS stage4_recovery
-                """, [worker_id, token, PIPELINE_DOWNLOAD_ONLY] + lane_params)
+                """, [worker_id, token, lease_seconds, PIPELINE_DOWNLOAD_ONLY] + lane_params)
                 rows = cur.fetchall()
             conn.commit()
             return self._adapt_rows(rows)
@@ -354,7 +381,50 @@ class S13V2QueueRepository(QueueRepository):
             conn.rollback()
             raise
 
-    def mark_download_terminal(self, task_id, claim_token, status, file_count=0, error=None, metrics=None):
+    def heartbeat_download_only(self, task_id, claim_token):
+        if self.pipeline_generation() != PIPELINE_DOWNLOAD_ONLY or not claim_token:
+            raise RuntimeError("DOWNLOAD_ONLY heartbeat requires an isolated claim")
+        conn = self._get_conn()
+        try:
+            with conn.cursor() as cur:
+                lease_seconds = min(900, max(30, int(os.getenv("DOWNLOAD_ONLY_LEASE_SECONDS", "120"))))
+                cur.execute("""
+                    UPDATE document_processing_queue SET heartbeat_at=NOW(),
+                           lease_expires_at=NOW() + (%s * interval '1 second')
+                     WHERE id=%s AND pipeline_generation=%s AND research_action='DOWNLOAD_ONLY'
+                       AND status='PROCESSING' AND claim_token=%s
+                """, (lease_seconds, task_id, PIPELINE_DOWNLOAD_ONLY, claim_token))
+                if cur.rowcount != 1:
+                    raise RuntimeError(f"DOWNLOAD_ONLY heartbeat claim lost: {task_id}")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    def record_download_telemetry_sample(self, task_id, claim_token, sample):
+        if self.pipeline_generation() != PIPELINE_DOWNLOAD_ONLY or not claim_token:
+            raise RuntimeError("DOWNLOAD_ONLY telemetry requires an isolated claim")
+        conn = self._get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    UPDATE document_processing_queue
+                       SET category_context=COALESCE(category_context,'{}'::jsonb) ||
+                           jsonb_build_object('download_telemetry_samples',
+                             COALESCE(category_context->'download_telemetry_samples','[]'::jsonb)
+                             || jsonb_build_array(%s::jsonb))
+                     WHERE id=%s AND pipeline_generation=%s AND research_action='DOWNLOAD_ONLY'
+                       AND status='PROCESSING' AND claim_token=%s
+                """, (psycopg2.extras.Json(sample), task_id, PIPELINE_DOWNLOAD_ONLY, claim_token))
+                if cur.rowcount != 1:
+                    raise RuntimeError(f"DOWNLOAD_ONLY telemetry claim lost: {task_id}")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    def mark_download_terminal(self, task_id, claim_token, status, file_count=0, error=None, metrics=None,
+                               retryable=False):
         """Persist stage-4 outcome and timing, fenced by the exact claim token."""
         if self.pipeline_generation() != PIPELINE_DOWNLOAD_ONLY or not claim_token:
             raise RuntimeError("DOWNLOAD_ONLY terminal write requires an isolated claim")
@@ -373,6 +443,7 @@ class S13V2QueueRepository(QueueRepository):
         metric_counts = psycopg2.extras.Json(metrics or {})
         try:
             with conn.cursor() as cur:
+                max_attempts = min(5, max(1, int(os.getenv("DOWNLOAD_ONLY_MAX_TASK_ATTEMPTS", "3"))))
                 cur.execute("""
                     WITH a AS (
                         SELECT count(*) FILTER (WHERE result IN ('SUCCESS','FAILED'))::int AS attempt_count,
@@ -388,7 +459,12 @@ class S13V2QueueRepository(QueueRepository):
                           FROM download_attempts WHERE queue_id=%s
                     )
                     UPDATE document_processing_queue q
-                       SET status=%s, completed_at=NOW(), last_error=%s,
+                       SET status=CASE WHEN %s AND q.attempt_count < %s THEN 'PENDING' ELSE %s END,
+                           completed_at=CASE WHEN %s AND q.attempt_count < %s THEN NULL ELSE NOW() END,
+                           next_attempt_at=CASE WHEN %s AND q.attempt_count < %s
+                             THEN NOW() + make_interval(secs => LEAST(3600,(60*power(2,GREATEST(q.attempt_count-1,0)))::int))
+                             ELSE NULL END,
+                           last_error=%s,
                            worker_id=NULL, claim_token=NULL, heartbeat_at=NULL,
                            lease_expires_at=NULL,
                            category_context=COALESCE(q.category_context,'{}'::jsonb) || %s::jsonb ||
@@ -402,6 +478,10 @@ class S13V2QueueRepository(QueueRepository):
                                'files_reported_downloaded',%s,'successful_file_count',a.successful_file_count,
                                'reused_attempt_count',a.reused_attempts,'failed_attempt_count',a.failed_attempts,
                                'bytes_downloaded',a.bytes_downloaded,'bytes_received_reported',a.bytes_received_reported) || %s::jsonb)
+                             || jsonb_build_object('download_task_attempt_history',
+                                  COALESCE(q.category_context->'download_task_attempt_history','[]'::jsonb)
+                                  || jsonb_build_array(jsonb_build_object('attempt',q.attempt_count,
+                                       'status',%s,'retryable',%s,'error',%s,'recorded_at',NOW())))
                              || CASE WHEN q.category_context ? 'stage4_recovery'
                                      THEN jsonb_build_object('documents_ready_for_parsing',false,
                                                              'recovery_acquisition_complete',%s='COMPLETED')
@@ -410,8 +490,10 @@ class S13V2QueueRepository(QueueRepository):
                      WHERE q.id=%s AND q.pipeline_generation=%s
                        AND q.research_action='DOWNLOAD_ONLY' AND q.status='PROCESSING'
                        AND q.claim_token=%s
-                """, (task_id,status,error[:2000] if error else None,metadata,int(file_count),metric_counts,status,
-                      task_id,PIPELINE_DOWNLOAD_ONLY,claim_token))
+                """, (retryable,max_attempts,status,retryable,max_attempts,retryable,max_attempts,
+                      error[:2000] if error else None,metadata,int(file_count),metric_counts,status,
+                      status,retryable,error[:2000] if error else None,
+                      status,task_id,PIPELINE_DOWNLOAD_ONLY,claim_token))
                 if cur.rowcount != 1:
                     raise RuntimeError(f"DOWNLOAD_ONLY claim lost: {task_id}")
             conn.commit()

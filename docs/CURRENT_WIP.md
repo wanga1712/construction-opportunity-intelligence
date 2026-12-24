@@ -1,15 +1,24 @@
 # Current WIP authority
 
-## WIP-9.4.2 — 25-procurement DOWNLOAD_ONLY control batch (2026-12-24)
+## WIP-9.4.3 - automatic DOWNLOAD_ONLY recovery and telemetry (2026-12-24)
 
-**Status: IN_PROGRESS  13/25 completed; one addressable failure stopped the batch before further claims.** Scope is pinned to manifest `/home/sergey/wip942_control_batch_20261224.json`, SHA-256 `c9460a27f51174170febe01c832f1559b7cc80b1b0924eace96c09d62d411ae8`; exactly 25 procurement IDs, 135 selected source documents and 140 deferred links. Medal distribution: GOLD 6, SILVER 6, BRONZE 6, WOOD 7. Queue ID snapshot: `/home/sergey/wip942_queue_ids_20261224.json`, SHA-256 `ea0fecdc508abe6af488a3674526034b06c43be75a9702e90105a9cd6c9e7a52`.
+**Status: implementation and targeted validation passed; publication and runtime synchronization pending.** Canonical base: a94c7011059bc96fbfd74ac3f779c50468cfc396. Scope is the existing stage-4 worker/queue; no mass downloads or parsing were run.
 
+- Existing QueueRepository now caps task attempts (default 3, hard maximum 5), applies exponential retry delay (60 seconds base, capped at one hour), retains task-attempt history and reclaims only expired, admitted DOWNLOAD_ONLY leases inside the same generation/allowlist/manifest/lane fence. A transient per-procurement failure does not block other claims; systemic, queue-write, heartbeat or telemetry-persistence failures stop further claims.
+- The existing selector and DocumentRouter remain the source of manifest/runtime selection; SOFT_SKIP remains enabled. Preserve the historical batch manifest unchanged. Reconciliation is 132 downloaded and 3 excluded by current policy: 489418/62580679, 489440/62583184, 489443/62583236.
+- The existing daemon sampler now persists each task-scoped sample independently of task and manifest outcome: CPU, RAM, disk I/O rates/free space, network rates, HTTP concurrency, and CRM SELECT 1 latency/error. Task completion metrics keep HTTP attempts/retries/reuse/network time separate from queue wait and full stage duration.
+- The three extra task starts in the accepted 25 batch were two retries of 489345 after the RAR grouping defect and one retry of 488920 after same-name, checksum-identical multipart sets were initially isolated by physical source. Both defects were fixed and the batch completed 25/25, 132/132 downloads, 41/41 archive groups; 1,396 physical rows had no duplicate keys. The historical accepted batch was not rerun.
+- Validation on S13 as sergey: py_compile passed; targeted suites passed 49/49 across test_download_only_stage4, test_stage4_physical_identity, test_stage4_target_selection and test_stage4_supplemental_recovery. Coverage includes missing archive entry/volume, same-name and identical archives, multipart reuse, transient retry, retry cap, lease recovery fences, systemic stop, telemetry persistence failures and surfaced local disk-write errors. No worker was started for this WIP.
+
+## WIP-9.4.2 - 25-procurement DOWNLOAD_ONLY control batch (2026-12-24)
+
+**Status: ACCEPTED - 25/25 completed; 132/132 selected documents downloaded; 3 excluded by current SOFT_SKIP policy.**
 - One standard V5 DOWNLOAD_ONLY worker at a time; RUN_ONCE=1, BATCH_SIZE=1 and the accepted existing parallelism, throttling, backpressure, storage and systemd slice settings are unchanged. No parser, category search, legacy worker, or procurement outside this manifest has run.
 - Queue row 379867 / procurement 489345 was retried after the published RAR grouping fix and completed; it reused the saved volumes and extracted 310 members. The batch advanced to 13 completed jobs.
 - Pass 14 stopped safely on queue row 379872 / procurement 488920: two physical source records each provided a same-named two-volume RAR set. Every corresponding volume pair has matching SHA-256, but separate V5 source directories prevented the extractor from seeing companions. All eight HTTP transfers succeeded; no other task was claimed after this failure.
 - Added a narrowly scoped extraction view for duplicate multipart sets only when every corresponding volume SHA-256 matches and the volume sequence is complete. It copies checksum-proven volumes to a temporary directory per entry point; source records, physical keys and source files remain separate. The updated physical-identity suite passed 9/9 and py_compile passed. Publication, runtime sync, and address-only retry of queue row 379872 are still required before continuing.
 - Queue history at checkpoint: 13 COMPLETED, 1 FAILED (379872; attempt_count 1), 11 PENDING, none PROCESSING. No active batch worker.
-- No final batch performance or completeness result is claimed until all 25 jobs pass. System samples for passes 19 were not retained; ongoing system telemetry covers only the continuation window. Report this limitation in the final metrics.
+- Historical checkpoint statement retained in the original run record; final acceptance is recorded in WIP-9.4.3 above. The former 13/25 checkpoint was superseded after the addressable RAR issue was fixed; the historical manifest was not modified.
 
 ## WIP-9.4.1 — final DOWNLOAD_ONLY recovery acceptance (2026-12-24)
 
