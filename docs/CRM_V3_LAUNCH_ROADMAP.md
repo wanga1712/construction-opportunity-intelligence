@@ -136,3 +136,9 @@ This document outlines the roadmap for restoring performance, stabilizing queue 
 ### R13: 24H PRODUCTION SLA RUN
 - **Status**: `TODO`
 - **Details**: Run the complete automated pipeline for a full 24-hour cycle under production load with zero failures.
+
+---
+
+## Отложенная работа после полной эксплуатационной приёмки основного конвейера
+
+- **WIP-RECOVERY-01 — DEFERRED.** Исторический объектный потенциал восстанавливается отдельно после полной эксплуатационной приёмки основного конвейера. До выполнения условия реализация и запуск запрещены. См. [WIP-RECOVERY-01](WIP_RECOVERY_01.md) и [сверку от 2026-12-28](WIP_RECOVERY_01_RECONCILIATION_2026-12-28.md). Перед отдельным запуском актуализировать сроки и коммерческий допуск и сформировать ограниченный manifest штатными механизмами.

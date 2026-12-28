@@ -1,4 +1,18 @@
+## WIP-RECOVERY-01 — DEFERRED
+
+[Исторический recovery-контур](WIP_RECOVERY_01.md) и [сверка 2026-12-28](WIP_RECOVERY_01_RECONCILIATION_2026-12-28.md) зарегистрированы как отложенная задача. Запрещено начинать реализацию, актуализацию выборки, повторный PRIMARY, постановку заданий или скачивание до полной документированной эксплуатационной приёмки основного конвейера. После приёмки понадобятся отдельное решение о запуске и актуальный manifest.
 # Current WIP authority
+
+## WIP-9.4.5 — kiosk live queue read-model correction (2026-12-24)
+
+**Status: deployed to the kiosk backend; pipeline services were not changed.** The existing read-model owner `deploy/s13/kiosk/s13_kiosk_monitoring.py` now supplies the stage cards from authoritative queue/status sources. The existing page, HTML/CSS and layout are unchanged.
+
+- Stage 4 is scoped to `document_processing_queue` rows with `pipeline_generation='S13_V2_DOWNLOAD_ONLY'` and `research_action='DOWNLOAD_ONLY'`. Queue generation and V5 physical artifact identity remain separate. “Working” requires both unexpired lease and heartbeat newer than five minutes; NULL/expired lease rows are counted as unleased. Ready, delayed retry, unleased processing and awaiting queue placement are separate fields in the read-model.
+- At 2026-12-24 15:02:08 MSK, stage 4 had 2 jobs with valid leases, 323 ready, 0 delayed retries, 0 awaiting placement, 0 unleased processing and 2 failed. Medal split (ready / valid-lease working / failed / completed jobs): SILVER 135/2/1/47; BRONZE 44/0/0/9; WOOD 144/0/0/11; GOLD 0/0/1/20. V2 completed totals were 87 jobs / 82 procurements. No older-generation PROCESSING rows enter these stage-4 counts.
+- Stage 1 source `crm_sync_jobs`: working 0, ready 0, unleased/running 2, errors 7. Stage 2 source `crm_procurement_scope_authority`: working 0, ready 0, errors 0. Stage 3 source `procurement_ai_assessments`: working 0, ready 0, errors 1; latest primary medal cohort is GOLD 1, SILVER 4, WOOD 2. These first three sources expose no valid lease/heartbeat contract, so their running-like rows are not presented as actively leased work. No due-time retry or separate queue-placement signal is exposed by those sources.
+- The kiosk was previously reusing a stale cohort snapshot and all-generation document queue diagnostics; this showed empty stage cards and 17 old V4 rows as “without lease.” The existing template’s diagnostic inputs are now projected from V2 DOWNLOAD_ONLY only, without layout changes. Live counters are refreshed on the existing 15-minute monitoring schedule; the browser polls the current snapshot every five seconds.
+- Transition evidence: the V2 queue moved from 3 working / 324 ready and 80 completed procurements at 14:54 to 2 working / 323 ready and 82 completed procurements at 15:02. The kiosk showed 2 / 323 at 15:02:19. No pipeline worker was stopped; no parsing or category search was started.
+- `s13-dashboard3.service` was restarted to load the updated read-model. Physical screen capture: `C:\Users\Lenovo\Projects\CRM_Streamlit\s13-kiosk-wip945-queues.png` (2026-12-24 15:02 MSK). Targeted `py_compile` passed. No broader test suite was rerun.
 
 ## WIP-9.4.4 — autonomous DOWNLOAD_ONLY acceptance (2026-12-24)
 
