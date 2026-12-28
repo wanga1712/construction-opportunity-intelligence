@@ -206,15 +206,14 @@ class HttpFileClient:
                     )
                     return None
                 content_type = (response.headers.get("Content-Type") or "").lower()
-                url_path = url.split("?", 1)[0].lower()
-                if "text/html" in content_type and not url_path.endswith(".html"):
-                    length = response.headers.get("Content-Length")
-                    if length is not None and int(length) < 50000:
-                        self.logger.warning(
-                            "Rejected small HTML response: "
-                            f"{content_type}, length={length}"
-                        )
-                        return None
+                expected_name = suggested_filename or self.predict_filename(url)
+                expected_archive = Path(expected_name).suffix.lower() in {".zip", ".rar", ".gsfx"}
+                if "text/html" in content_type and expected_archive:
+                    self.logger.warning(
+                        "Rejected HTML response for expected archive payload: "
+                        f"{Path(expected_name).name}"
+                    )
+                    return None
                 return self._write_response(
                     task_dir, url, response, suggested_filename
                 )

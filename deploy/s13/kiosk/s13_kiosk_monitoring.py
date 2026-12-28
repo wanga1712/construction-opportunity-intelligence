@@ -7,8 +7,8 @@ from zoneinfo import ZoneInfo
 TZ = ZoneInfo("Europe/Moscow")
 EVENT_DB = "/var/lib/crm-system-health/kiosk-stage-events.sqlite3"
 SNAPSHOT_FILE = "/var/lib/crm-system-health/kiosk-analytics.json"
-BASE_WEEKDAY = {(0,0),(7,0),(8,0),(9,0),(10,0),(11,0),(12,0),(14,0),(16,0),(22,0)}
-BASE_WEEKEND = {(0,0),(10,0),(11,0),(12,0),(14,0),(16,0),(22,0)}
+BASE_WEEKDAY = {(0,0),(7,0),(8,0),(9,0),(10,0),(11,0),(12,0),(14,0),(16,0),(18,0),(20,0),(22,0)}
+BASE_WEEKEND = {(0,0),(10,0),(11,0),(12,0),(14,0),(16,0),(18,0),(20,0),(22,0)}
 STAGES = ("sync","admission","primary","download","parse","category","normalization","crm")
 ACTIVE = {"PENDING","QUEUED","RETRY","RUNNING","PROCESSING","IN_PROGRESS","CLAIMED"}
 WORKING = {"RUNNING","PROCESSING","IN_PROGRESS","CLAIMED"}
@@ -205,9 +205,22 @@ def save_last_snapshot(data):
         json.dump(data,f,ensure_ascii=False,separators=(",",":"));f.flush();os.fsync(f.fileno())
     os.replace(tmp,SNAPSHOT_FILE)
 
-def stage_freshness(data, discovery):
+def stage_freshness(data, discovery, metrics_module=None):
     old=data.get("monitoring") or {}; prior=old.get("stages") or {}
     stages=discovery.get("stages") or {}
+    # Refresh the cumulative pipeline workset from this same poll's source snapshot.
+    # The selector is intentionally not rerun here; new memberships are admitted on full snapshots.
+    if metrics_module is not None and data.get("stage_worksets",{}).get("available"):
+        refreshed=metrics_module.refresh_stage_worksets(data["stage_worksets"])
+        data["stage_worksets"]=refreshed
+        if refreshed.get("available") and refreshed.get("refresh_available",True):
+            pipeline_event=refreshed.get("events")
+            if pipeline_event is not None:
+                data.setdefault("events",{})["pipeline"]={**(data.get("events",{}).get("pipeline") or {}),"stages":pipeline_event,"scope":"main_pipeline"}
+            data["stage_accumulated"]={k:v.get("passed") for k,v in refreshed.get("stages",{}).items()}
+            if "primary" in data["stage_accumulated"]:
+                data["stage_accumulated"]["primary"]=refreshed["stages"].get("primary",{}).get("accepted_results")
+            data["primary"]["medals"]=refreshed["stages"].get("primary",{}).get("medals")
     # Feed the existing stage cards from authoritative live queue/status values.
     stage_counts=data.get("stages") or {}
     for name in ("sync","admission","primary","download"):
@@ -298,12 +311,12 @@ def run_scheduled_refresh(metrics_module):
         data=metrics_module.collect_metrics(force=True)
         discovery=discover_and_poll(full_data=data)
         elapsed=round((time.monotonic()-started)*1000)
-        data=stage_freshness(data,discovery)
+        data=stage_freshness(data,discovery,metrics_module)
         stages=data["monitoring"]["stages"]
         for name in STAGES:
             stages[name]["last_full_snapshot_at"]=now.isoformat(timespec="seconds")
-            stages[name]["arrived_today"]=(data.get("events",{}).get("workset",{}).get("stages",{}).get(name) or {}).get("arrived_today")
-            stages[name]["completed_today"]=(data.get("events",{}).get("workset",{}).get("stages",{}).get(name) or {}).get("completed_today")
+            stages[name]["arrived_today"]=(data.get("events",{}).get("pipeline",{}).get("stages",{}).get(name) or {}).get("arrived_today")
+            stages[name]["completed_today"]=(data.get("events",{}).get("pipeline",{}).get("stages",{}).get(name) or {}).get("completed_today")
         data["monitoring"].update({"last_full_snapshot_at":now.isoformat(timespec="seconds"),"full_snapshot_elapsed_ms":elapsed,"timezone":"Europe/Moscow"})
         save_last_snapshot(data)
         _mark_slot(slot)
@@ -311,7 +324,7 @@ def run_scheduled_refresh(metrics_module):
     discovery=discover_and_poll()
     data=load_last_snapshot() or {}
     if data:
-        data=stage_freshness(data,discovery)
+        data=stage_freshness(data,discovery,metrics_module)
         save_last_snapshot(data)
     _mark_slot(slot)
     return {"kind":"discovery","elapsed_ms":discovery["discovery_elapsed_ms"],"observed_at":discovery["observed_at"],"stages":discovery["stages"]}

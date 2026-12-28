@@ -55,12 +55,52 @@ class MonitoringTests(unittest.TestCase):
     def test_base_schedule_counts(self):
         weekday=[datetime(2026,12,16,h,m,tzinfo=TZ) for h in range(24) for m in (0,15,30,45) if monitor.is_base_snapshot_time(datetime(2026,12,16,h,m,tzinfo=TZ))]
         weekend=[datetime(2026,12,19,h,m,tzinfo=TZ) for h in range(24) for m in (0,15,30,45) if monitor.is_base_snapshot_time(datetime(2026,12,19,h,m,tzinfo=TZ))]
-        self.assertEqual(len(weekday),10)
-        self.assertEqual(len(weekend),7)
+        self.assertEqual(len(weekday),12)
+        self.assertEqual(len(weekend),9)
         self.assertFalse(monitor.in_monitor_window(datetime(2026,12,16,23,0,tzinfo=TZ)))
         self.assertTrue(monitor.in_monitor_window(datetime(2026,12,16,22,45,tzinfo=TZ)))
         self.assertTrue(monitor.is_base_snapshot_time(datetime(2026,12,16,0,0,tzinfo=TZ)))
         self.assertTrue(monitor.is_base_snapshot_time(datetime(2026,12,19,0,0,tzinfo=TZ)))
+    def test_base_schedule_includes_evening_full_snapshots(self):
+        for hour in (16,18,20,22):
+            self.assertTrue(monitor.is_base_snapshot_time(datetime(2026,12,16,hour,0,tzinfo=TZ)))
+            self.assertTrue(monitor.is_base_snapshot_time(datetime(2026,12,19,hour,0,tzinfo=TZ)))
+
+    def test_workset_refresh_rechecks_selector_and_preserves_saved_members(self):
+        old={"available":True,"member_ids":[101]}
+        record={"id":101,"law":"LAW44","stages":{"sync":"PRESENT","admission":"DONE","primary":"DONE","download":"WAITING"}}
+        with patch.object(metrics,"_pipeline_records",return_value=([record],{},1)) as pipeline, \
+             patch.object(metrics,"_summarize_pipeline",return_value={"sync":{"passed":1}}), \
+             patch.object(metrics,"_event_journal",return_value=({"stages":{"sync":{"arrived_today":0}}},None)):
+            refreshed=metrics.refresh_stage_worksets(old)
+        pipeline.assert_called_once_with(existing_ids=[101],include_selector=True)
+        self.assertEqual(refreshed["member_ids"],[101])
+        self.assertTrue(refreshed["available"])
+
+    def test_stage_freshness_projects_refreshed_workset_as_one_snapshot(self):
+        class FakeMetrics:
+            def refresh_stage_worksets(self, _old):
+                return {"available":True,"refresh_available":True,"events":{"primary":{"arrived_today":1}},
+                        "stages":{"sync":{"passed":8},"admission":{"passed":7},
+                                  "primary":{"passed":6,"accepted_results":6,"medals":{"GOLD":2}},
+                                  "download":{"passed":5}}}
+        data={"stage_worksets":{"available":True},"primary":{},"events":{"pipeline":{}},"stages":{}}
+        result=monitor.stage_freshness(data,{"stages":{}},FakeMetrics())
+        self.assertEqual(result["stage_accumulated"],{"sync":8,"admission":7,"primary":6,"download":5})
+        self.assertEqual(result["primary"]["medals"],{"GOLD":2})
+        self.assertEqual(result["events"]["pipeline"]["stages"],{"primary":{"arrived_today":1}})
+
+    def test_stage_freshness_exposes_refresh_failure_without_replacing_with_old_snapshot(self):
+        class FakeMetrics:
+            def refresh_stage_worksets(self, old):
+                return {**old,"refresh_available":False,"refresh_error":"RuntimeError"}
+        old={"available":True,"member_ids":[7]}
+        data={"stage_worksets":old,"primary":{},"events":{},"stages":{}}
+        result=monitor.stage_freshness(data,{"stages":{}},FakeMetrics())
+        self.assertFalse(result["stage_worksets"]["refresh_available"])
+        self.assertEqual(result["stage_worksets"]["refresh_error"],"RuntimeError")
+        self.assertEqual(result["stage_worksets"]["member_ids"],[7])
+
     def test_kiosk_renders_per_stage_freshness_from_saved_analytics(self):
         html=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13_kiosk_main.html").read_text(encoding="utf-8")
         metrics_source=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13_kiosk_wip92_metrics.py").read_text(encoding="utf-8")

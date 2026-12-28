@@ -3,6 +3,18 @@
 [Исторический recovery-контур](WIP_RECOVERY_01.md) и [сверка 2026-12-28](WIP_RECOVERY_01_RECONCILIATION_2026-12-28.md) зарегистрированы как отложенная задача. Запрещено начинать реализацию, актуализацию выборки, повторный PRIMARY, постановку заданий или скачивание до полной документированной эксплуатационной приёмки основного конвейера. После приёмки понадобятся отдельное решение о запуске и актуальный manifest.
 # Current WIP authority
 
+### WIP-9.4.5 close-out  kiosk read-model and archive response validation (2026-12-28)
+
+**State:** the kiosk read-model change is ready for publication and dashboard-only deployment. Download workers remain running and are not restarted.
+
+A direct read-model snapshot uses one shared standard-pipeline workset of 552 unique CRM IDs; RECOVERY-01 is excluded. Stage 1: 552 passed. Stage 2: 511 passed, 41 held. Stage 3: 552 accepted PRIMARY results, medals GOLD 29 / SILVER 256 / BRONZE 74 / WOOD 193. Stage 4: 449 documents-ready, 51 errors, 52 excluded; its medal split is the same accepted cohort. Each stage balances within those 552 IDs.
+
+Archive validation changes reject an HTML body even when the source URL ends in .html, verify downloaded and reused archive payloads before SUCCESS, and validate multipart sets together. Original source URLs and V5 physical keys remain unchanged. Existing targeted results: `tests.test_download_only_stage4` 28/28; `tests.test_s13_kiosk_monitoring` 16/16.
+
+Five ZIP failures are CRC-clean input archives; extraction fails on a nested path exceeding the filesystem name-length limit (`OSError: [Errno 36] File name too long`), not from corrupt ZIP bytes. On S7, the source resolver table has nonempty source-link rows matching the missing `part08` volume for contract 32616748292 and `part57` for contract 32616748259.
+
+The available evidence does not establish an exact 25-document retry manifest: the earlier scan found 47 FAILED HTML rows over 26 procurements and 179 historical COMPLETED rows whose local payloads also require validation. No arbitrary subset was retried. The updated runtime source can be synchronized without stopping workers, but existing Python worker processes do not reload imported modules; therefore they remain on their loaded code until their normal restart. Do not retry the 25 until the exact target set is confirmed and the existing V5 workers naturally load the validated code. No worker was stopped or restarted, and parsing was not started. RECOVERY-01 remains DEFERRED.
+
 ## WIP-9.4.5 — финальная эксплуатационная приёмка этапов 1–4 (2026-12-28)
 
 **Status: BLOCKED — internal EIS filestore network routing is fixed and verified; residual queue failures remain in archive extraction and other per-procurement processing.**

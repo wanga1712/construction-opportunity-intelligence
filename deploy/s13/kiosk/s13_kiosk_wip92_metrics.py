@@ -162,6 +162,7 @@ def _event_journal(records, scope="today_cohort"):
         db.execute("CREATE TABLE IF NOT EXISTS stage_classifier_baseline(scope TEXT PRIMARY KEY,version TEXT NOT NULL,updated_at TEXT NOT NULL)")
         classifier=db.execute("SELECT version FROM stage_classifier_baseline WHERE scope=?",(scope,)).fetchone()
         has_prior=db.execute("SELECT 1 FROM stage_state_scoped WHERE scope=? LIMIT 1",(scope,)).fetchone() is not None
+        had_scope_snapshot=db.execute("SELECT 1 FROM stage_observation_snapshot WHERE scope=? LIMIT 1",(scope,)).fetchone() is not None
         classifier_changed=(classifier is not None and classifier[0]!=CLASSIFIER_VERSION) or (classifier is None and has_prior)
         db.execute("INSERT INTO stage_classifier_baseline(scope,version,updated_at) VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET version=excluded.version,updated_at=excluded.updated_at",(scope,CLASSIFIER_VERSION,now))
         db.execute("INSERT INTO stage_observation_snapshot VALUES(?,?,?,?,?,?)",(observation_id,snapshot_id,scope,now,len(ids),json.dumps(stage_counts,ensure_ascii=False,separators=(",",":"))))
@@ -175,7 +176,11 @@ def _event_journal(records, scope="today_cohort"):
                 old=db.execute("SELECT state FROM stage_state_scoped WHERE procurement_id=? AND stage=? AND scope=?",(r["id"],stage,scope)).fetchone()
                 if old is None:
                     db.execute("INSERT INTO stage_state_scoped VALUES(?,?,?,?,?,?,?)",(r["id"],stage,scope,state,r["law"],now,now))
-                    # First observation is a baseline, not a historical transition.
+                    # The first snapshot is the explicit initial residual. Later unseen IDs are observed arrivals.
+                    if had_scope_snapshot and not classifier_changed:
+                        arrival,_=_event_kind("NOT_RECEIVED",state)
+                        if arrival:
+                            db.execute("INSERT INTO stage_event_scoped(procurement_id,stage,scope,old_state,new_state,observed_at,law,kind) VALUES(?,?,?,?,?,?,?,?)",(r["id"],stage,scope,"NOT_RECEIVED",state,now,r["law"],"ARRIVAL_OBSERVED"))
                 elif old[0] != state:
                     old_state=str(old[0]).upper()
                     arrival,completion=_event_kind(old_state,state)
@@ -193,11 +198,15 @@ def _event_journal(records, scope="today_cohort"):
         db.commit()
         counts=db.execute("SELECT stage,kind,count(DISTINCT procurement_id) FROM stage_event_scoped WHERE scope=? AND observed_at>=? AND kind IN ('ARRIVAL_OBSERVED','COMPLETION_OBSERVED') GROUP BY stage,kind",(scope,day+"T00:00:00",)).fetchall()
         first=db.execute("SELECT min(first_seen) FROM stage_state_scoped WHERE scope=?",(scope,)).fetchone()[0]
+        baseline=db.execute("SELECT member_count,observed_at,stage_counts_json FROM stage_observation_snapshot WHERE scope=? ORDER BY observed_at,observation_id LIMIT 1",(scope,)).fetchone()
+        cumulative_arrivals={stage:int(count) for stage,count in db.execute("SELECT stage,count(DISTINCT procurement_id) FROM stage_event_scoped WHERE scope=? AND kind='ARRIVAL_OBSERVED' GROUP BY stage",(scope,)).fetchall()}
     result={stage:{"arrived_today":0,"completed_today":0} for stage in stage_counts}
     for stage,kind,count in counts:
         item=result.setdefault(stage,{"arrived_today":0,"completed_today":0})
         item["arrived_today" if kind=="ARRIVAL_OBSERVED" else "completed_today"]=int(count)
-    return {"scope":scope,"snapshot_id":snapshot_id,"cohort_id":snapshot_id,"observation_id":observation_id,"observed_at":now,"member_count":len(ids),"stages":result,"stage_counts":stage_counts,"classifier_version":CLASSIFIER_VERSION},first
+    try: baseline_counts=json.loads(baseline[2]) if baseline else None
+    except (TypeError,ValueError): baseline_counts=None
+    return {"scope":scope,"snapshot_id":snapshot_id,"cohort_id":snapshot_id,"observation_id":observation_id,"observed_at":now,"member_count":len(ids),"initial_residual":int(baseline[0]) if baseline else None,"initial_residual_at":baseline[1] if baseline else None,"initial_stage_counts":baseline_counts,"subsequent_arrivals":cumulative_arrivals,"stages":result,"stage_counts":stage_counts,"classifier_version":CLASSIFIER_VERSION},first
 
 
 def _commercial_result():
@@ -336,155 +345,199 @@ def _accumulated_stage_counts(inventory):
     }
 
 
-def _stage_worksets():
-    """Current stage populations and mutually exclusive states, all keyed by unique CRM ID."""
-    crm_sql = r"""
-    WITH base AS (
-      SELECT p.id, CASE WHEN p.source_table LIKE '%44%' THEN 'LAW44' WHEN p.source_table LIKE '%223%' THEN 'LAW223' ELSE 'UNKNOWN' END law,
-        upper(coalesce(a.admission_state,'PENDING')) admission
-      FROM crm_procurements p LEFT JOIN crm_procurement_scope_authority a ON a.procurement_id=p.id
-    ), accepted AS (
-      SELECT DISTINCT ON (procurement_id) procurement_id,
-        upper(coalesce(normalized_result->>'original_medal','')) medal
+def _prior_main_pipeline_states():
+    """Return only IDs already observed in this standard pipeline scope."""
+    prior={}
+    try:
+        with sqlite3.connect(f"file:{EVENT_DB}?mode=ro",uri=True,timeout=2) as db:
+            rows=db.execute("SELECT procurement_id,stage,state,law FROM stage_state_scoped WHERE scope='main_pipeline'").fetchall()
+        for pid,stage,state,law in rows:
+            item=prior.setdefault(int(pid),{"law":law,"stages":{}})
+            item["stages"][stage]=str(state).upper()
+    except sqlite3.Error:
+        pass
+    return prior
+
+def _recovery_ids():
+    """Keep the explicitly deferred historical recovery cohort out of the main pipeline."""
+    if not _recovery_backlog_module:
+        raise RuntimeError("RECOVERY-01 membership source unavailable; refusing an unbounded main workset")
+    try:
+        return {int(row["id"]) for row in _recovery_backlog_module.stage_member_records()}
+    except Exception as exc:
+        raise RuntimeError("RECOVERY-01 membership could not be excluded") from exc
+
+def _pipeline_records(existing_ids=(),include_selector=True):
+    """Build the cumulative first-four-stage set from canonical CRM IDs and runtime evidence only."""
+    prior=_prior_main_pipeline_states()
+    if include_selector:
+        selector_states,selector_medals=_primary_stage_states()
+    else:
+        selector_states,selector_medals={},{}
+    accepted_rows=_psql("crm",r"""
+      WITH latest AS (
+        SELECT DISTINCT ON(procurement_id) procurement_id,upper(status) status,normalized_result
+        FROM procurement_ai_assessments
+        WHERE normalized_result->>'scope'='primary_qualification.v2'
+        ORDER BY procurement_id,started_at DESC,assessment_version DESC,id DESC
+      )
+      SELECT procurement_id,coalesce(normalized_result->>'original_medal','')
+      FROM latest WHERE status='SUCCESS' AND normalized_result->>'accepted'='true'
+    """,20)
+    accepted_medals={int(r[0]):r[1].upper() for r in accepted_rows if r[1].upper() in ('GOLD','SILVER','BRONZE','WOOD')}
+    accepted_ids=set(accepted_medals)
+    cumulative_rows=_psql("crm",r"""
+      SELECT DISTINCT procurement_id, 'accepted'
       FROM procurement_ai_assessments
       WHERE normalized_result->>'scope'='primary_qualification.v2'
-        AND normalized_result->>'accepted'='true' AND upper(status)='SUCCESS'
-      ORDER BY procurement_id,assessment_version DESC,id DESC
-    )
-    SELECT 'sync',id,law,'DONE' FROM base
-    UNION ALL SELECT 'admission',id,law,admission FROM base
-    UNION ALL SELECT 'download',b.id,b.law,a.medal
-      FROM base b JOIN accepted a ON a.procurement_id=b.id
-      WHERE b.admission IN ('ELIGIBLE','ADMITTED','PASS','ALLOW')
-        AND a.medal IN ('GOLD','SILVER','BRONZE','WOOD')
-    """
-    try:
-        crm_rows=_psql('crm',crm_sql,35)
-        records={name:[] for name in ('sync','admission','primary','download','parse','category','normalization','crm')}
-        law_by_id={}
-        for stage,pid,law,state in crm_rows:
-            pid=int(pid); law={'LAW44':'44-'+chr(0x424)+chr(0x417),'LAW223':'223-'+chr(0x424)+chr(0x417)}.get(law,'UNKNOWN')
-            law_by_id[pid]=law
-            records[stage].append((pid,law,state.upper()))
-        primary_states,primary_medals=_primary_stage_states()
-        download_medals={}
-        for stage,pid,law,state in crm_rows:
-            if stage=='download' and state.upper() in ('GOLD','SILVER','BRONZE','WOOD'):
-                download_medals[int(pid)]=state.upper()
-        for pid,state in primary_states.items():
-            records['primary'].append((pid,law_by_id.get(pid,'UNKNOWN'),state))
-        dl_sql=r"""
-        WITH q AS (
-          SELECT DISTINCT ON(procurement_id) procurement_id,upper(status) status,
-            category_context->>'documents_ready_for_parsing' ready,lease_expires_at,heartbeat_at
-          FROM document_processing_queue
-          WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY'
-          ORDER BY procurement_id,coalesce(completed_at,started_at,created_at) DESC,id DESC
-        ), parsed AS (SELECT procurement_id,count(*) n FROM structured_estimate_rows GROUP BY procurement_id),
-        parse_result AS (SELECT DISTINCT ON(procurement_id) procurement_id,upper(status) status
-          FROM document_processing_results ORDER BY procurement_id,coalesce(completed_at,created_at) DESC,id DESC),
-        category AS (SELECT procurement_id,upper(status) status FROM post_parse_category_jobs),
-        norm AS (SELECT DISTINCT ON(procurement_id) procurement_id,upper(status) status,coverage_complete
-          FROM estimate_row_normalization_procurements ORDER BY procurement_id,updated_at DESC,run_id DESC),
-        stage5_ids AS (
-          SELECT procurement_id FROM q WHERE ready='true' AND status IN ('COMPLETED','SUCCESS')
-          UNION SELECT procurement_id FROM parsed WHERE n>0
-          UNION SELECT procurement_id FROM parse_result
-        )
-        SELECT 'download_q',q.procurement_id,CASE
-          WHEN q.status IN ('COMPLETED','SUCCESS') AND q.ready='true' THEN 'DONE'
-          WHEN q.status IN ('COMPLETED','SUCCESS') AND coalesce(q.ready,'false')<>'true' THEN 'ERROR'
-          WHEN q.status IN ('PROCESSING','RUNNING','IN_PROGRESS') AND q.lease_expires_at>now() AND q.heartbeat_at>now()-interval '5 minutes' THEN 'RUNNING'
-          WHEN q.status IN ('FAILED','ERROR','INVALID') THEN 'ERROR'
-          WHEN q.status IN ('NO_LINKS','SKIPPED_NOT_TARGET','EXCLUDED','REJECTED') THEN 'EXCLUDED'
-          WHEN q.status IN ('PROCESSING','RUNNING','IN_PROGRESS') AND NOT coalesce(q.lease_expires_at>now() AND q.heartbeat_at>now()-interval '5 minutes',false) THEN 'ERROR'
-          ELSE 'WAITING' END FROM q
-        UNION ALL SELECT 'parse',s.procurement_id,CASE WHEN coalesce(p.n,0)>0 OR pr.status IN ('COMPLETED','SUCCESS','DONE') THEN 'DONE'
-          WHEN pr.status IN ('RUNNING','PROCESSING','IN_PROGRESS') THEN 'RUNNING'
-          WHEN pr.status IN ('FAILED','ERROR','INVALID') THEN 'ERROR' ELSE 'WAITING' END
-          FROM stage5_ids s LEFT JOIN parsed p USING(procurement_id) LEFT JOIN parse_result pr USING(procurement_id)
-        UNION ALL SELECT 'category',p.procurement_id,coalesce(c.status,'WAITING')
-          FROM (SELECT DISTINCT procurement_id FROM structured_estimate_rows) p LEFT JOIN category c USING(procurement_id)
-        UNION ALL SELECT 'normalization',p.procurement_id,CASE
-          WHEN n.status IN ('COMPLETED','SUCCESS') AND n.coverage_complete THEN 'DONE'
-          WHEN n.status IN ('FAILED','ERROR','INVALID') THEN 'ERROR'
-          WHEN n.status IN ('RUNNING','PROCESSING','IN_PROGRESS') THEN 'RUNNING'
-          ELSE 'WAITING' END
-          FROM (SELECT DISTINCT procurement_id FROM structured_estimate_rows) p LEFT JOIN norm n USING(procurement_id)
-        UNION ALL SELECT 'crm',n.procurement_id,'WAITING'
-          FROM norm n WHERE n.status IN ('COMPLETED','SUCCESS') AND n.coverage_complete
-        """
-        doc_rows=_psql('document_intelligence',dl_sql,45)
-        download_ids={int(x[0]) for x in records['download']}
-        download_queue_ids=set()
-        excluded_by_queue_status={}
-        if download_ids:
-            id_list=','.join(str(x) for x in sorted(download_ids))
-            excluded_rows=_psql('document_intelligence',f"""
-              WITH latest AS (
-                SELECT DISTINCT ON(procurement_id) procurement_id,upper(status) status
-                FROM document_processing_queue
-                WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY'
-                ORDER BY procurement_id,coalesce(completed_at,started_at,created_at) DESC,id DESC
-              )
-              SELECT q.status,count(DISTINCT target.id)
-              FROM unnest(ARRAY[{id_list}]::bigint[]) target(id)
-              JOIN latest q ON q.procurement_id=target.id
-              WHERE q.status IN ('NO_LINKS','SKIPPED_NOT_TARGET','EXCLUDED','REJECTED')
-              GROUP BY q.status ORDER BY q.status
-            """,20)
-            excluded_by_queue_status={row[0]:int(row[1]) for row in excluded_rows}
-        for stage,pid,state in doc_rows:
-            if stage=='download_q':
-                pid=int(pid)
-                if pid in download_ids:
-                    download_queue_ids.add(pid)
-                    records['download']=[x for x in records['download'] if x[0]!=pid]
-                    records['download'].append((pid,law_by_id.get(pid,'UNKNOWN'),state.upper()))
-            else:
-                pid=int(pid); records[stage].append((pid,law_by_id.get(pid,'UNKNOWN'),state.upper()))
-        crm_ids={pid for pid,_,_ in records['crm']}
-        if crm_ids:
-            ids=','.join(str(x) for x in sorted(crm_ids))
-            active_sql=f"SELECT DISTINCT procurement_id FROM crm_procurement_category_opportunities WHERE status='CURRENT' AND procurement_id=ANY(ARRAY[{ids}]::bigint[])"
-            active={int(r[0]) for r in _psql('crm',active_sql,25)}
-            records['crm']=[(pid,law_by_id.get(pid,'UNKNOWN'),'DONE' if pid in active else 'WAITING') for pid in crm_ids]
+        AND upper(status)='SUCCESS' AND normalized_result->>'accepted'='true'
+    """,20)
+    accepted_history_ids={int(r[0]) for r in cumulative_rows if r[0].isdigit()}
+    accepted_history_count=len(accepted_history_ids - _recovery_ids())
+    prior_ids=set(prior)
+    extra_ids={int(x) for x in existing_ids if str(x).isdigit()}
+    recovery=_recovery_ids()
+    pipeline_ids=(accepted_ids|set(selector_states)|prior_ids|extra_ids)-recovery
+    if not pipeline_ids:
+        return [],accepted_medals,accepted_history_count
+    id_list=','.join(str(x) for x in sorted(pipeline_ids))
+    base_rows=_psql('crm',f"""
+      SELECT p.id,CASE WHEN p.source_table LIKE '%44%' THEN 'LAW44' WHEN p.source_table LIKE '%223%' THEN 'LAW223' ELSE 'UNKNOWN' END,
+             upper(coalesce(a.admission_state,'UNKNOWN')),coalesce(a.admission_policy_version,'')
+      FROM crm_procurements p LEFT JOIN crm_procurement_scope_authority a ON a.procurement_id=p.id
+      WHERE p.id=ANY(ARRAY[{id_list}]::bigint[])
+    """,20)
+    base={int(r[0]):(r[1],r[2].upper(),r[3]) for r in base_rows}
+    queue_rows=_psql('document_intelligence',f"""
+      SELECT DISTINCT ON(procurement_id) procurement_id,upper(status),
+             lower(coalesce(category_context->>'documents_ready_for_parsing','false')) IN ('true','t','1'),
+             coalesce(lease_expires_at>now() AND heartbeat_at>now()-interval '5 minutes',false)
+      FROM document_processing_queue
+      WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY'
+        AND procurement_id=ANY(ARRAY[{id_list}]::bigint[])
+      ORDER BY procurement_id,coalesce(completed_at,started_at,created_at) DESC,id DESC
+    """,20)
+    queue={int(r[0]):(r[1].upper(),str(r[2]).lower() in ('true','t','1'),str(r[3]).lower() in ('true','t','1')) for r in queue_rows}
+    latest_assessment_rows=_psql('crm',f"""
+      WITH latest AS (
+        SELECT DISTINCT ON(procurement_id) procurement_id,upper(status) status,normalized_result
+        FROM procurement_ai_assessments
+        WHERE normalized_result->>'scope'='primary_qualification.v2'
+          AND procurement_id=ANY(ARRAY[{id_list}]::bigint[])
+        ORDER BY procurement_id,started_at DESC,assessment_version DESC,id DESC
+      ) SELECT procurement_id,status,coalesce(normalized_result->>'accepted','false'),coalesce(normalized_result->>'original_medal','') FROM latest
+    """,20)
+    latest_assessment={int(r[0]):(r[1].upper(),r[2].lower()=='true',r[3].upper()) for r in latest_assessment_rows}
+    records=[]
+    for pid in sorted(pipeline_ids):
+        law,admission,policy=base.get(pid,(prior.get(pid,{}).get('law','UNKNOWN'),'UNKNOWN',''))
+        admission=admission if policy=='BUSINESS_RESEARCH_ADMISSION_V2' else (admission if admission in ('HOLD','EXCLUDED','REJECTED') else 'UNKNOWN')
+        old=prior.get(pid,{}).get('stages',{})
+        a=latest_assessment.get(pid)
+        if pid in selector_states:
+            primary_state=selector_states[pid]
+        elif a and a[0]=='SUCCESS' and a[1]:
+            primary_state='DONE'
+        elif a and a[0] in ('PENDING','QUEUED','RUNNING','PROCESSING','IN_PROGRESS'):
+            primary_state='RUNNING' if a[0] in ('RUNNING','PROCESSING','IN_PROGRESS') else 'WAITING'
+        elif a and a[0] in ('FAILED','ERROR','INVALID'):
+            primary_state='ERROR'
+        elif admission in ('HOLD','EXCLUDED','REJECTED'):
+            primary_state='EXCLUDED'
         else:
-            records['crm']=[]
-        accepted_primary_rows=_psql('crm', "SELECT 'accepted',count(DISTINCT procurement_id) FROM procurement_ai_assessments WHERE normalized_result->>'scope'='primary_qualification.v2' AND normalized_result->>'accepted'='true' AND upper(status)='SUCCESS'", 20)
-        accumulated_primary_accepted=int(accepted_primary_rows[0][1]) if accepted_primary_rows else None
-        result={}
-        for stage,items in records.items():
-            # Some persisted tables can have multiple rows per ID; choose one state deterministically.
-            priority={'DONE':0,'RUNNING':1,'WAITING':2,'ERROR':3,'FAILED':3,'INVALID':3,'REJECTED':4,'OUT_OF_PROFILE':4,'EXCLUDED':4,'PENDING':2,'QUEUED':2,'RETRY':2,'PROCESSING':1,'IN_PROGRESS':1,'SUCCESS':0,'COMPLETED':0,'PRESENT':0,'ELIGIBLE':0,'ADMITTED':0,'PASS':0,'ALLOW':0}
-            by_id={}
-            for pid,law,state in items:
-                old=by_id.get(pid)
-                if old is None or priority.get(state,2)<priority.get(old[1],2): by_id[pid]=(law,state)
-            counts={'total':len(by_id),'passed':0,'working':0,'waiting':0,'error':0,'excluded':0,'held':0,'by_law':{'44-'+chr(0x424)+chr(0x417):0,'223-'+chr(0x424)+chr(0x417):0,'UNKNOWN':0},'passed_laws':{'44-'+chr(0x424)+chr(0x417):0,'223-'+chr(0x424)+chr(0x417):0,'UNKNOWN':0}}
-            for law,state in by_id.values():
-                counts['by_law'][law]=counts['by_law'].get(law,0)+1
-                if state in ('DONE','SUCCESS','COMPLETED','PRESENT','ELIGIBLE','ADMITTED','PASS','ALLOW'):
-                    counts['passed']+=1; counts['passed_laws'][law]=counts['passed_laws'].get(law,0)+1
-                elif state in ('RUNNING','PROCESSING','IN_PROGRESS','CLAIMED'): counts['working']+=1
-                elif state in ('FAILED','ERROR','INVALID','STALE'): counts['error']+=1
-                elif state=='HOLD': counts['held']+=1; counts['excluded']+=1
-                elif state in ('REJECTED','OUT_OF_PROFILE','EXCLUDED','DISABLED'): counts['excluded']+=1
-                else: counts['waiting']+=1
-            if stage in ('primary','download'):
-                medal_source=download_medals if stage=='download' else primary_medals
-                counts['medals']={m:sum(1 for pid,medal in medal_source.items() if medal==m and pid in by_id and (stage=='download' or by_id[pid][1] in ('DONE','SUCCESS','COMPLETED'))) for m in ('GOLD','SILVER','BRONZE','WOOD')}
-            if stage=='download':
-                counts['not_enqueued']=len(download_ids-download_queue_ids)
-                counts['queued_waiting']=max(0,counts['waiting']-counts['not_enqueued'])
-                counts['excluded_by_queue_status']=excluded_by_queue_status
-            result[stage]=counts
-        result['primary']['accepted_results']=accumulated_primary_accepted
-        result['primary']['accepted_results_unit']='unique CRM ID'
-        result['primary']['accepted_results_scope']='accumulated accepted PRIMARY results; separate from current selector workset'
-        return {'available':True,'unit':'unique CRM ID; stage-specific current scope','stages':result}
+            primary_state=old.get('primary','WAITING')
+        if pid in queue:
+            status,ready,valid_lease=queue[pid]
+            if status in ('COMPLETED','SUCCESS'): download_state='DONE' if ready else 'ERROR'
+            elif status in ('PROCESSING','RUNNING','IN_PROGRESS'): download_state='RUNNING' if valid_lease else 'ERROR'
+            elif status in ('FAILED','ERROR','INVALID'): download_state='ERROR'
+            elif status in ('NO_LINKS','SKIPPED_NOT_TARGET','EXCLUDED','REJECTED'): download_state='EXCLUDED'
+            else: download_state='WAITING'
+        elif admission in ('HOLD','EXCLUDED','REJECTED'):
+            download_state='EXCLUDED'
+        elif a and a[0]=='SUCCESS' and a[1]:
+            download_state=old.get('download','WAITING')
+        else:
+            download_state=old.get('download','NOT_RECEIVED')
+        if admission in ('ELIGIBLE','ADMITTED','PASS','ALLOW'):
+            admission_state='DONE'
+        elif admission=='HOLD': admission_state='HOLD'
+        elif admission in ('EXCLUDED','REJECTED','OUT_OF_PROFILE','DISABLED'):
+            admission_state='EXCLUDED'
+        elif admission in ('PENDING','QUEUED','RUNNING','PROCESSING','IN_PROGRESS'):
+            admission_state='RUNNING' if admission in ('RUNNING','PROCESSING','IN_PROGRESS') else 'WAITING'
+        else:
+            admission_state=old.get('admission','WAITING')
+        if admission_state in ('HOLD','EXCLUDED') and primary_state in ('WAITING','NOT_RECEIVED'):
+            primary_state='EXCLUDED'
+        if admission_state in ('HOLD','EXCLUDED') and download_state=='NOT_RECEIVED':
+            download_state='EXCLUDED'
+        records.append({'id':pid,'law':law,'download_queued':pid in queue,
+                        'stages':{'sync':'PRESENT','admission':admission_state,'primary':primary_state,'download':download_state}})
+    return records,accepted_medals,accepted_history_count
+
+def _summarize_pipeline(records,accepted_medals,accepted_result_count):
+    stages=('sync','admission','primary','download')
+    result={}
+    for stage in stages:
+        by_id={int(r['id']):r for r in records}
+        counts={'total':len(by_id),'passed':0,'working':0,'waiting':0,'error':0,'excluded':0,'held':0,'not_received':0,
+                'by_law':{'44-ФЗ':0,'223-ФЗ':0,'UNKNOWN':0},'passed_laws':{'44-ФЗ':0,'223-ФЗ':0,'UNKNOWN':0}}
+        for pid,record in by_id.items():
+            law={'LAW44':next(k for k in counts['by_law'] if k.startswith('44-')),'LAW223':next(k for k in counts['by_law'] if k.startswith('223-'))}.get(record['law'],record['law'])
+            if law not in counts['by_law']: law='UNKNOWN'
+            state=record['stages'][stage]
+            counts['by_law'][law]+=1
+            if state in ('DONE','SUCCESS','COMPLETED','PRESENT','ELIGIBLE','ADMITTED','PASS','ALLOW','ACTIVE'):
+                counts['passed']+=1;counts['passed_laws'][law]+=1
+            elif state in ('RUNNING','PROCESSING','IN_PROGRESS','CLAIMED'):
+                counts['working']+=1
+            elif state in ('FAILED','ERROR','INVALID','STALE'):
+                counts['error']+=1
+            elif state=='HOLD':
+                counts['held']+=1
+            elif state in ('REJECTED','OUT_OF_PROFILE','EXCLUDED','DISABLED'):
+                counts['excluded']+=1
+            else:
+                counts['waiting']+=1
+                if state in ('NOT_RECEIVED','UNKNOWN'): counts['not_received']+=1
+        if stage in ('primary','download'):
+            counts['medals']={m:sum(1 for pid,medal in accepted_medals.items() if medal==m and pid in by_id and (stage=='download' or by_id[pid]['stages'][stage] in ('DONE','SUCCESS','COMPLETED'))) for m in ('GOLD','SILVER','BRONZE','WOOD')}
+        if stage=='download':
+            accepted_in_scope=set(accepted_medals)&set(by_id)
+            queue_ids={int(r['id']) for r in records if r.get('download_queued')}
+            counts['not_enqueued']=len(accepted_in_scope-queue_ids)
+            counts['queued_waiting']=sum(1 for r in records if r['stages']['download']=='WAITING' and r.get('download_queued'))
+        result[stage]=counts
+    result['primary']['accepted_results']=accepted_result_count
+    result['primary']['accepted_results_unit']='unique CRM ID'
+    result['primary']['accepted_results_scope']='accumulated accepted PRIMARY results; standard pipeline IDs minus the explicitly deferred RECOVERY-01 manifest'
+    return result
+
+def _stage_worksets():
+    """Cumulative standard pipeline workset; all active stages share the same CRM ID membership."""
+    try:
+        records,medals,accepted_count=_pipeline_records(include_selector=True)
+        stages=_summarize_pipeline(records,medals,accepted_count)
+        return {'available':True,'unit':'unique canonical CRM ID; shared cumulative standard pipeline scope',
+                'scope':'main_pipeline; RECOVERY-01 excluded; initial residual is the first observed snapshot',
+                'member_ids':[int(r['id']) for r in records],'stages':stages,'_records':records}
     except Exception as exc:
-        return {'available':False,'error':type(exc).__name__,'unit':'unique CRM ID; stage-specific current scope'}
+        return {'available':False,'error':type(exc).__name__,'unit':'unique canonical CRM ID; shared cumulative standard pipeline scope'}
+
+def refresh_stage_worksets(worksets):
+    """Refresh saved IDs and add newly eligible IDs from the canonical selector."""
+    if not isinstance(worksets,dict) or not worksets.get('available'):
+        return worksets
+    try:
+        records,medals,accepted_count=_pipeline_records(existing_ids=worksets.get('member_ids') or (),include_selector=True)
+        stages=_summarize_pipeline(records,medals,accepted_count)
+        journal,_=_event_journal(records,'main_pipeline')
+        return {**worksets,'member_ids':[int(r['id']) for r in records],'stages':stages,
+                'journal':{k:v for k,v in journal.items() if k not in ('stages','stage_counts')},
+                'events':journal.get('stages')}
+    except Exception as exc:
+        return {**worksets,'refresh_error':type(exc).__name__,'refresh_available':False}
 
 def _parse_stage_state(queue_state, parsed_rows, generation="", documents_ready_for_parsing=False):
     if parsed_rows > 0: return "DONE"
@@ -577,6 +630,11 @@ def collect_metrics(force=False):
         data["stage_accumulated"]=_accumulated_stage_counts(inv)
         data["stage_worksets"]=_stage_worksets()
         if data["stage_worksets"].get("available"):
+            pipeline_records=data["stage_worksets"].pop("_records",[])
+            pipeline_events,pipeline_first=_event_journal(pipeline_records,"main_pipeline")
+            data["stage_worksets"]["journal"]={k:v for k,v in pipeline_events.items() if k not in ("stages","stage_counts")}
+            data["stage_worksets"]["events"]=pipeline_events.get("stages")
+            data["events"]["pipeline"]={**pipeline_events,"history_from":pipeline_first}
             data["stage_accumulated"]={k:v["passed"] for k,v in data["stage_worksets"]["stages"].items()}
             data["stage_accumulated"]["primary"]=data["stage_worksets"]["stages"].get("primary",{}).get("accepted_results")
             data["primary"]["medals"]=data["stage_worksets"]["stages"].get("primary",{}).get("medals")

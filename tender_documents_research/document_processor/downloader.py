@@ -137,10 +137,16 @@ class Downloader:
                 path.resolve().relative_to(approved_storage_root)
             except ValueError:
                 return False
-        if path.suffix.lower() == ".gsfx":
-            from document_processor.file_validator import validate_open
-            return validate_open(path, self.logger)
-        return True
+        try:
+            multipart_volume = self._is_rar_part(path) or bool(re.search(r"\.z\d{2,}$", path.name.lower()))
+            valid, reason = self.archive_extractor.validate_source_file(
+                path, multipart_volume=multipart_volume)
+            if not valid:
+                self.logger.warning(f"Saved source file rejected before reuse: {path.name}: {reason}")
+            return valid
+        except Exception as exc:
+            self.logger.warning(f"Saved source file validation failed before reuse: {path.name}: {exc}")
+            return False
 
     def get_links(self, contract_reg_number: str, table_source: str) -> List[Tuple[str, Optional[str]]]:
         """?????????? ?????? (url, file_name) ?? ??????? ??????????."""
@@ -640,6 +646,8 @@ class Downloader:
         # Use DB filename if available as the suggested filename for download
         suggested_name_for_download = self.http_client.sanitize_name(db_file_name) if db_file_name else None
 
+        validation_error = None
+        acquisition_error = None
         for attempt in range(2):
             attempt_number = attempt + 1
             attempt_started_at = datetime.now(timezone.utc)
@@ -649,6 +657,7 @@ class Downloader:
             attempt_finished_at = datetime.now(timezone.utc)
             duration_ms = int((time.monotonic() - attempt_start) * 1000)
             if local_path is None:
+                acquisition_error = "HTTP acquisition failed before a document payload was returned (HTML may have been rejected)"
                 self.logger.warning(f"[{task_id}] Не удалось скачать: {url}")
                 if tender_id is not None and table_source and self.state_repo:
                     self.state_repo.record_download_attempt(
@@ -668,29 +677,35 @@ class Downloader:
 
             bytes_received = local_path.stat().st_size if local_path.exists() else None
 
-            # Пропускаем валидацию для архивов и частей RAR — их нельзя "открыть" парсером
-            if not is_rar_part and not self.archive_extractor.is_archive(local_path):
-                from document_processor.file_validator import validate_open
-                if not validate_open(local_path, self.logger):
-                    self.logger.warning(f"[{task_id}] Файл не открывается: {local_path.name}. Переcкачивание…")
-                    if tender_id is not None and table_source and self.state_repo:
-                        self.state_repo.record_download_attempt(
-                            task_id,
-                            tender_id,
-                            url,
-                            url_hash,
-                            attempt_number,
-                            "FAILED",
-                            error_class="PERMANENT",
-                            bytes_received=bytes_received,
-                            duration_ms=duration_ms,
-                            started_at=attempt_started_at,
-                            finished_at=attempt_finished_at,
-                            **identity,
-                        )
-                    try: local_path.unlink(missing_ok=True)
-                    except Exception: pass
-                    continue
+            multipart_volume = is_rar_part or bool(re.search(r"\.z\d{2,}$", local_path.name.lower()))
+            valid_payload, payload_reason = self.archive_extractor.validate_source_file(
+                local_path, multipart_volume=multipart_volume)
+            if not valid_payload:
+                validation_error = payload_reason
+                self.logger.warning(
+                    f"[{task_id}] Downloaded payload rejected before SUCCESS: "
+                    f"{local_path.name}: {payload_reason}"
+                )
+                if tender_id is not None and table_source and self.state_repo:
+                    self.state_repo.record_download_attempt(
+                        task_id,
+                        tender_id,
+                        url,
+                        url_hash,
+                        attempt_number,
+                        "FAILED",
+                        error_class="TRANSIENT",
+                        bytes_received=bytes_received,
+                        duration_ms=duration_ms,
+                        started_at=attempt_started_at,
+                        finished_at=attempt_finished_at,
+                        **identity,
+                    )
+                try:
+                    local_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                continue
 
             if db_file_name and local_path.name != safe_predicted and local_path.name == url_derived_name:
                 target_path = task_dir / safe_predicted
@@ -721,15 +736,19 @@ class Downloader:
         if not ok_file:
             self.logger.warning(f"[{task_id}] Не удалось получить валидный файл по ссылке: {url}")
             if tender_id is not None and table_source and self.state_repo:
-                self.state_repo.finalize_download_status(tender_id, table_source, safe_predicted, url_hash, False, "download/validate failed", **identity)
-            
+                final_error = validation_error or acquisition_error or "HTTP acquisition failed before archive extraction"
+                self.state_repo.finalize_download_status(
+                    tender_id, table_source, safe_predicted, url_hash, False, final_error, **identity)
+            else:
+                final_error = validation_error or acquisition_error or "HTTP acquisition failed before archive extraction"
+
             failure = DownloadFailure(
                 source_link_id=None,
                 source_url=url,
                 url_hash=url_hash,
                 error_class="TRANSIENT" if "zakupki.gov.ru" in url else "PERMANENT",
                 http_status=None,
-                error_message="download/validate failed",
+                error_message=final_error,
                 latency_ms=0
             )
             return [], failure, canonical_source_document_id, physical_download_key, url_hash

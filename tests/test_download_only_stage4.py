@@ -90,6 +90,110 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
             client.try_download_direct(Path("/tmp"), "https://example.test/document.pdf")
         client._request.assert_called_once()
 
+    def test_archive_payload_validation_rejects_html_and_checks_zip_integrity(self):
+        import zipfile
+        from tender_documents_research.document_processor.file_validator import validate_downloaded_payload
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            html = root / "expected.zip"
+            html.write_text("<!doctype html><html><body>access denied</body></html>", encoding="utf-8")
+            self.assertEqual(validate_downloaded_payload(html)[0], False)
+            self.assertIn("HTML response", validate_downloaded_payload(html)[1])
+
+            good = root / "good.zip"
+            with zipfile.ZipFile(good, "w") as archive:
+                archive.writestr("document.txt", "expected archive")
+            self.assertEqual(validate_downloaded_payload(good)[0], True)
+
+            bad = root / "bad.zip"
+            bad.write_bytes(b"PK\x03\x04not a complete zip payload")
+            self.assertEqual(validate_downloaded_payload(bad)[0], False)
+
+    def test_secondary_archive_volume_is_validated_without_independent_extraction(self):
+        from tender_documents_research.document_processor.file_validator import validate_downloaded_payload
+        with tempfile.TemporaryDirectory() as tmp:
+            volume = Path(tmp) / "set.part2.rar"
+            volume.write_bytes(b"continuation-volume-bytes")
+            valid, reason = validate_downloaded_payload(volume, multipart_volume=True)
+            self.assertTrue(valid, reason)
+            html = Path(tmp) / "set.part3.rar"
+            html.write_text("<html>login required</html>", encoding="utf-8")
+            self.assertFalse(validate_downloaded_payload(html, multipart_volume=True)[0])
+
+    def test_html_content_type_is_rejected_for_expected_archive_even_on_file_html_url(self):
+        client = HttpFileClient(None, None, Mock())
+        response = MagicMock()
+        response.status_code = 200
+        response.ok = True
+        response.__enter__.return_value = response
+        response.headers = {"Content-Type": "text/html", "Content-Length": "34223"}
+        client._request = Mock(return_value=response)
+        client._write_response = Mock()
+        result = client.try_download_direct(
+            Path("/tmp"), "https://zakupki.gov.ru/44fz/filestore/public/1.0/download/priz/file.html?uid=redacted",
+            "approved-document.zip")
+        self.assertIsNone(result)
+        client._write_response.assert_not_called()
+
+    def test_html_archive_response_never_records_success_and_retains_source_identity(self):
+        from tender_documents_research.document_processor.downloader import Downloader
+        from tender_documents_research.document_processor.archive_extractor import ArchiveExtractor
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            downloader = Downloader.__new__(Downloader)
+            downloader.logger = Mock()
+            downloader.archive_extractor = ArchiveExtractor(downloader.logger)
+            downloader.approved_storage_root = root
+            downloader.state_repo = Mock()
+            downloader.state_repo.strict_download_identity = False
+            downloader.state_repo.ensure_download_file.return_value = 81
+            downloader.state_repo.get_file_status.return_value = None
+            downloader.http_client = Mock()
+            downloader.http_client.sanitize_name.side_effect = lambda value: value
+            downloader.http_client.predict_filename.return_value = "file.html"
+            attempts = []
+
+            def html_response(task_dir, url, suggested):
+                target = task_dir / "approved.zip"
+                target.write_text("<html>source error</html>", encoding="utf-8")
+                return target
+
+            downloader._download_single = Mock(side_effect=html_response)
+            source_url = "https://zakupki.gov.ru/44fz/filestore/public/1.0/download/priz/file.html?uid=redacted"
+            source_id, physical_key = 991, "v5-physical-key"
+            files, failure, returned_id, returned_key, _ = downloader._process_single_link(
+                77, root / "source-token", source_url, "approved.zip", 19,
+                "reestr_contract_44_fz", None, None, source_id=12,
+                canonical_source_document_id=source_id, physical_download_key=physical_key)
+            self.assertEqual(files, [])
+            self.assertIsNotNone(failure)
+            self.assertIn("HTML response", failure.error_message)
+            self.assertEqual((returned_id, returned_key), (source_id, physical_key))
+            statuses = [call.args[5] for call in downloader.state_repo.record_download_attempt.call_args_list]
+            self.assertEqual(statuses, ["FAILED", "FAILED"])
+            self.assertNotIn("SUCCESS", statuses)
+            downloader.state_repo.finalize_download_status.assert_called_once()
+            self.assertFalse(downloader.state_repo.finalize_download_status.call_args.args[4])
+            self.assertEqual(downloader._download_single.call_count, 2)
+
+    def test_completed_archive_reuse_requires_valid_payload(self):
+        from tender_documents_research.document_processor.downloader import Downloader
+        from tender_documents_research.document_processor.archive_extractor import ArchiveExtractor
+        import zipfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            downloader = Downloader.__new__(Downloader)
+            downloader.logger = Mock()
+            downloader.archive_extractor = ArchiveExtractor(downloader.logger)
+            downloader.approved_storage_root = root
+            valid = root / "valid.zip"
+            with zipfile.ZipFile(valid, "w") as archive:
+                archive.writestr("item.txt", "ok")
+            invalid = root / "invalid.zip"
+            invalid.write_text("<html>not an archive</html>", encoding="utf-8")
+            self.assertTrue(downloader._is_reusable_local_path(valid))
+            self.assertFalse(downloader._is_reusable_local_path(invalid))
+
     def test_download_only_marks_parse_readiness_without_calling_parser(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "one.pdf"

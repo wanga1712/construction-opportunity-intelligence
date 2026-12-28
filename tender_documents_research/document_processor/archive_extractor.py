@@ -53,6 +53,11 @@ class ArchiveExtractor:
     def is_archive(self, path: Path) -> bool:
         return self._is_zip(path) or self._is_rar_entry_point(path)
 
+    def validate_source_file(self, path: Path, *, multipart_volume: bool = False) -> tuple[bool, str]:
+        """Validate one downloaded source without extracting a secondary volume."""
+        from document_processor.file_validator import validate_downloaded_payload
+        return validate_downloaded_payload(Path(path), self.logger, multipart_volume=multipart_volume)
+
     def _is_zip(self, path: Path) -> bool:
         # Recognize by extension so corrupt ZIPs reach extraction diagnostics
         # instead of being silently treated as unsupported ordinary files.
