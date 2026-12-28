@@ -57,6 +57,69 @@ def _psql(db, sql, timeout=18):
     p = subprocess.run(["runuser","-u","postgres","--","psql","-X","-q","-A","-t","-F","|","-d",db,"-v","ON_ERROR_STOP=1","-c",sql],capture_output=True,text=True,timeout=timeout,check=True)
     return [line.split("|") for line in p.stdout.splitlines() if "|" in line]
 
+def _primary_stage_states():
+    """Use the deployed PRIMARY selector and exact assessment cache contract."""
+    code = r'''
+from dotenv import load_dotenv
+load_dotenv('/opt/CRM_Streamlit/.env')
+import psycopg2
+from src.services.crm_db_runtime import require_crm_db_connect_kwargs
+from src.services.primary_qualification_v2.input_loader import candidates
+from src.services.primary_qualification_v2.projection import canonical_fingerprint
+from src.services.primary_qualification_v2.store import AssessmentStore, effective_primary_result
+c = psycopg2.connect(**require_crm_db_connect_kwargs())
+c.set_session(readonly=True, autocommit=False)
+store = AssessmentStore(c)
+states = {}
+with c.cursor() as cur:
+    cur.execute("""SELECT DISTINCT ON (procurement_id) procurement_id,
+          upper(coalesce(normalized_result->>'original_medal',''))
+        FROM procurement_ai_assessments
+        WHERE normalized_result->>'scope'='primary_qualification.v2'
+          AND normalized_result->>'accepted'='true' AND status='SUCCESS'
+        ORDER BY procurement_id,assessment_version DESC,id DESC""")
+    medals = {}
+    for pid, medal in cur.fetchall():
+        states[int(pid)] = 'DONE'
+        if medal:
+            medals[int(pid)] = medal
+for row in candidates(c):
+    pid = int(row['id'])
+    fingerprint = canonical_fingerprint(row)
+    exists = store.exists(pid, fingerprint)
+    if not exists:
+        states[pid] = 'WAITING'
+        medals.pop(pid, None)
+        continue
+    result = effective_primary_result(c, pid)
+    if result is not None:
+        states[pid] = 'DONE'
+        continue
+    with c.cursor() as cur:
+        cur.execute("""SELECT upper(status) FROM procurement_ai_assessments
+            WHERE procurement_id=%s AND input_fingerprint=%s
+              AND normalized_result->>'scope'='primary_qualification.v2'
+            ORDER BY assessment_version DESC,id DESC LIMIT 1""", (pid, fingerprint))
+        found = cur.fetchone()
+    status = found[0] if found else ''
+    states[pid] = {'PENDING':'RUNNING','FAILED':'ERROR','SUCCESS':'EXCLUDED'}.get(status,'ERROR')
+for pid,state in sorted(states.items()):
+    print(f'{pid}|{state}|{medals.get(pid, "")}')
+c.rollback()
+c.close()
+'''
+    p = subprocess.run(
+        ["runuser","-u","sergey","--","/opt/CRM_Streamlit/.venv313/bin/python","-c",code],
+        cwd="/opt/CRM_Streamlit",capture_output=True,text=True,timeout=45,check=True)
+    states={}; medals={}
+    for line in p.stdout.splitlines():
+        parts=line.split("|",2)
+        if len(parts)>=2 and parts[0].isdigit():
+            pid=int(parts[0]); states[pid]=parts[1].upper()
+            if len(parts)==3 and parts[2].upper() in ('GOLD','SILVER','BRONZE','WOOD'):
+                medals[pid]=parts[2].upper()
+    return states,medals
+
 def _event_kind(old_state, new_state):
     """Classify observed state transitions; never infer intra-snapshot timestamps."""
     terminal={"SUCCESS","COMPLETED","DONE","PRESENT","ELIGIBLE","ACTIVE","NO_DOCUMENT_RESEARCH"}
@@ -270,6 +333,126 @@ def _accumulated_stage_counts(inventory):
     }
 
 
+def _stage_worksets():
+    """Current stage populations and mutually exclusive states, all keyed by unique CRM ID."""
+    crm_sql = r"""
+    WITH base AS (
+      SELECT p.id, CASE WHEN p.source_table LIKE '%44%' THEN 'LAW44' WHEN p.source_table LIKE '%223%' THEN 'LAW223' ELSE 'UNKNOWN' END law,
+        upper(coalesce(a.admission_state,'PENDING')) admission
+      FROM crm_procurements p LEFT JOIN crm_procurement_scope_authority a ON a.procurement_id=p.id
+    ), accepted AS (
+      SELECT DISTINCT ON (procurement_id) procurement_id,
+        upper(coalesce(normalized_result->>'original_medal','')) medal
+      FROM procurement_ai_assessments
+      WHERE normalized_result->>'scope'='primary_qualification.v2'
+        AND normalized_result->>'accepted'='true' AND upper(status)='SUCCESS'
+      ORDER BY procurement_id,assessment_version DESC,id DESC
+    )
+    SELECT 'sync',id,law,'DONE' FROM base
+    UNION ALL SELECT 'admission',id,law,admission FROM base
+    UNION ALL SELECT 'download',b.id,b.law,'WAITING'
+      FROM base b JOIN accepted a ON a.procurement_id=b.id
+      WHERE b.admission IN ('ELIGIBLE','ADMITTED','PASS','ALLOW')
+        AND a.medal IN ('GOLD','SILVER','BRONZE','WOOD')
+    """
+    try:
+        crm_rows=_psql('crm',crm_sql,35)
+        records={name:[] for name in ('sync','admission','primary','download','parse','category','normalization','crm')}
+        law_by_id={}
+        for stage,pid,law,state in crm_rows:
+            pid=int(pid); law={'LAW44':'44-'+chr(0x424)+chr(0x417),'LAW223':'223-'+chr(0x424)+chr(0x417)}.get(law,'UNKNOWN')
+            law_by_id[pid]=law
+            records[stage].append((pid,law,state.upper()))
+        primary_states,primary_medals=_primary_stage_states()
+        for pid,state in primary_states.items():
+            records['primary'].append((pid,law_by_id.get(pid,'UNKNOWN'),state))
+        dl_sql=r"""
+        WITH q AS (
+          SELECT DISTINCT ON(procurement_id) procurement_id,upper(status) status,
+            category_context->>'documents_ready_for_parsing' ready,lease_expires_at,heartbeat_at
+          FROM document_processing_queue
+          WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY'
+          ORDER BY procurement_id,coalesce(completed_at,started_at,created_at) DESC,id DESC
+        ), parsed AS (SELECT procurement_id,count(*) n FROM structured_estimate_rows GROUP BY procurement_id),
+        parse_result AS (SELECT DISTINCT ON(procurement_id) procurement_id,upper(status) status
+          FROM document_processing_results ORDER BY procurement_id,coalesce(completed_at,created_at) DESC,id DESC),
+        category AS (SELECT procurement_id,upper(status) status FROM post_parse_category_jobs),
+        norm AS (SELECT DISTINCT ON(procurement_id) procurement_id,upper(status) status,coverage_complete
+          FROM estimate_row_normalization_procurements ORDER BY procurement_id,updated_at DESC,run_id DESC),
+        stage5_ids AS (
+          SELECT procurement_id FROM q WHERE ready='true' AND status IN ('COMPLETED','SUCCESS')
+          UNION SELECT procurement_id FROM parsed WHERE n>0
+          UNION SELECT procurement_id FROM parse_result
+        )
+        SELECT 'download_q',q.procurement_id,CASE
+          WHEN q.status IN ('COMPLETED','SUCCESS') AND q.ready='true' THEN 'DONE'
+          WHEN q.status IN ('PROCESSING','RUNNING','IN_PROGRESS') AND q.lease_expires_at>now() AND q.heartbeat_at>now()-interval '5 minutes' THEN 'RUNNING'
+          WHEN q.status IN ('FAILED','ERROR','INVALID') THEN 'ERROR'
+          WHEN q.status IN ('NO_LINKS','SKIPPED_NOT_TARGET','EXCLUDED','REJECTED') THEN 'EXCLUDED'
+          WHEN q.status IN ('PROCESSING','RUNNING','IN_PROGRESS') AND NOT coalesce(q.lease_expires_at>now() AND q.heartbeat_at>now()-interval '5 minutes',false) THEN 'ERROR'
+          ELSE 'WAITING' END FROM q
+        UNION ALL SELECT 'parse',s.procurement_id,CASE WHEN coalesce(p.n,0)>0 OR pr.status IN ('COMPLETED','SUCCESS','DONE') THEN 'DONE'
+          WHEN pr.status IN ('RUNNING','PROCESSING','IN_PROGRESS') THEN 'RUNNING'
+          WHEN pr.status IN ('FAILED','ERROR','INVALID') THEN 'ERROR' ELSE 'WAITING' END
+          FROM stage5_ids s LEFT JOIN parsed p USING(procurement_id) LEFT JOIN parse_result pr USING(procurement_id)
+        UNION ALL SELECT 'category',p.procurement_id,coalesce(c.status,'WAITING')
+          FROM (SELECT DISTINCT procurement_id FROM structured_estimate_rows) p LEFT JOIN category c USING(procurement_id)
+        UNION ALL SELECT 'normalization',p.procurement_id,CASE
+          WHEN n.status IN ('COMPLETED','SUCCESS') AND n.coverage_complete THEN 'DONE'
+          WHEN n.status IN ('FAILED','ERROR','INVALID') THEN 'ERROR'
+          WHEN n.status IN ('RUNNING','PROCESSING','IN_PROGRESS') THEN 'RUNNING'
+          ELSE 'WAITING' END
+          FROM (SELECT DISTINCT procurement_id FROM structured_estimate_rows) p LEFT JOIN norm n USING(procurement_id)
+        UNION ALL SELECT 'crm',n.procurement_id,'WAITING'
+          FROM norm n WHERE n.status IN ('COMPLETED','SUCCESS') AND n.coverage_complete
+        """
+        doc_rows=_psql('document_intelligence',dl_sql,45)
+        download_ids={x[0] for x in records['download']}
+        download_queue_ids=set()
+        for stage,pid,state in doc_rows:
+            if stage=='download_q':
+                pid=int(pid)
+                if pid in download_ids:
+                    download_queue_ids.add(pid)
+                    records['download']=[x for x in records['download'] if x[0]!=pid]
+                    records['download'].append((pid,law_by_id.get(pid,'UNKNOWN'),state.upper()))
+            else:
+                pid=int(pid); records[stage].append((pid,law_by_id.get(pid,'UNKNOWN'),state.upper()))
+        crm_ids={pid for pid,_,_ in records['crm']}
+        if crm_ids:
+            ids=','.join(str(x) for x in sorted(crm_ids))
+            active_sql=f"SELECT DISTINCT procurement_id FROM crm_procurement_category_opportunities WHERE status='CURRENT' AND procurement_id=ANY(ARRAY[{ids}]::bigint[])"
+            active={int(r[0]) for r in _psql('crm',active_sql,25)}
+            records['crm']=[(pid,law_by_id.get(pid,'UNKNOWN'),'DONE' if pid in active else 'WAITING') for pid in crm_ids]
+        else:
+            records['crm']=[]
+        result={}
+        for stage,items in records.items():
+            # Some persisted tables can have multiple rows per ID; choose one state deterministically.
+            priority={'DONE':0,'RUNNING':1,'WAITING':2,'ERROR':3,'FAILED':3,'INVALID':3,'REJECTED':4,'OUT_OF_PROFILE':4,'EXCLUDED':4,'PENDING':2,'QUEUED':2,'RETRY':2,'PROCESSING':1,'IN_PROGRESS':1,'SUCCESS':0,'COMPLETED':0,'PRESENT':0,'ELIGIBLE':0,'ADMITTED':0,'PASS':0,'ALLOW':0}
+            by_id={}
+            for pid,law,state in items:
+                old=by_id.get(pid)
+                if old is None or priority.get(state,2)<priority.get(old[1],2): by_id[pid]=(law,state)
+            counts={'total':len(by_id),'passed':0,'working':0,'waiting':0,'error':0,'excluded':0,'by_law':{'44-'+chr(0x424)+chr(0x417):0,'223-'+chr(0x424)+chr(0x417):0,'UNKNOWN':0},'passed_laws':{'44-'+chr(0x424)+chr(0x417):0,'223-'+chr(0x424)+chr(0x417):0,'UNKNOWN':0}}
+            for law,state in by_id.values():
+                counts['by_law'][law]=counts['by_law'].get(law,0)+1
+                if state in ('DONE','SUCCESS','COMPLETED','PRESENT','ELIGIBLE','ADMITTED','PASS','ALLOW'):
+                    counts['passed']+=1; counts['passed_laws'][law]=counts['passed_laws'].get(law,0)+1
+                elif state in ('RUNNING','PROCESSING','IN_PROGRESS','CLAIMED'): counts['working']+=1
+                elif state in ('FAILED','ERROR','INVALID','STALE'): counts['error']+=1
+                elif state in ('REJECTED','OUT_OF_PROFILE','EXCLUDED','DISABLED'): counts['excluded']+=1
+                else: counts['waiting']+=1
+            if stage in ('primary','download'):
+                counts['medals']={m:sum(1 for pid,medal in primary_medals.items() if medal==m and pid in by_id and (stage=='download' or by_id[pid][1] in ('DONE','SUCCESS','COMPLETED'))) for m in ('GOLD','SILVER','BRONZE','WOOD')}
+            if stage=='download':
+                counts['not_enqueued']=len(download_ids-download_queue_ids)
+                counts['queued_waiting']=max(0,counts['waiting']-counts['not_enqueued'])
+            result[stage]=counts
+        return {'available':True,'unit':'unique CRM ID; stage-specific current scope','stages':result}
+    except Exception as exc:
+        return {'available':False,'error':type(exc).__name__,'unit':'unique CRM ID; stage-specific current scope'}
+
 def _parse_stage_state(queue_state, parsed_rows, generation="", documents_ready_for_parsing=False):
     if parsed_rows > 0: return "DONE"
     if queue_state in ("COMPLETED","SUCCESS") and generation=="S13_V2_DOWNLOAD_ONLY" and documents_ready_for_parsing: return "WAITING"
@@ -359,11 +542,14 @@ def collect_metrics(force=False):
             vals=src.get(source,[])
             return sum(int(x.get("unique_crm_ids") or 0) for x in vals if state is None or x.get("state")==state) if isinstance(vals,list) else None
         data["stage_accumulated"]=_accumulated_stage_counts(inv)
-        data["stage_accumulated_meta"]={
-          "unit":"unique CRM ID; technical evidence, not commercial availability",
-          "category":{"source":"post_parse_category_jobs terminal states","unit":"unique CRM ID","available":True},
-          "crm":{"source":"crm_procurement_category_opportunities WHERE status=CURRENT","unit":"unique CRM ID with current projection; user availability is separate","available":True}
-        }
+        data["stage_worksets"]=_stage_worksets()
+        if data["stage_worksets"].get("available"):
+            data["stage_accumulated"]={k:v["passed"] for k,v in data["stage_worksets"]["stages"].items()}
+            data["primary"]["medals"]=data["stage_worksets"]["stages"].get("primary",{}).get("medals")
+            data["stage_accumulated_meta"]={k:{"source":"stage-specific authoritative workset; completed unique CRM IDs","unit":"unique CRM ID","available":True} for k in data["stage_accumulated"]}
+        else:
+            data["stage_accumulated"]={k:None for k in ('sync','admission','primary','download','parse','category','normalization','crm')}
+            data["stage_accumulated_meta"]={"available":False,"reason":data["stage_worksets"].get("error","stage workset unavailable")}
         try:
             data["documents_global"]={}
             qsql="SELECT '__ACTIVE_TOTAL__',count(1),count(DISTINCT procurement_id),count(1) FILTER(WHERE lease_expires_at>now()),count(1) FILTER(WHERE heartbeat_at>now()-interval '5 minutes') FROM document_processing_queue WHERE upper(status) IN ('PENDING','QUEUED','RETRY','RUNNING','PROCESSING','IN_PROGRESS') UNION ALL SELECT upper(status),count(1),count(DISTINCT procurement_id),count(1) FILTER(WHERE lease_expires_at>now()),count(1) FILTER(WHERE heartbeat_at>now()-interval '5 minutes') FROM document_processing_queue GROUP BY upper(status)"

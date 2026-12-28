@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 MANIFEST = "/var/lib/crm-system-health/wip93/recovery-manifest-20261216.jsonl"
 _CACHE = {"at": 0.0, "data": None}
+_WORKSET_STAGE_RECORDS = []
 TZ = ZoneInfo("Europe/Moscow")
 
 def _rows(db, sql, timeout=30):
@@ -67,6 +68,7 @@ def _groups():
     totals = {k:{"total":0,"by_law":{"LAW44":0,"LAW223":0,"UNKNOWN":0},"lifecycle":{"trading":0,"execution":0,"waiting_outcome":0,"expired":0,"unknown":0}} for k in ("download_parse_pending","parsed_estimate_rows","parsed_category_pending","category_normalization_pending","normalized_projection_pending","fully_ready")}
     totals["category_no_targets"]={"total":0,"by_law":{"LAW44":0,"LAW223":0,"UNKNOWN":0},"lifecycle":{"trading":0,"execution":0,"waiting_outcome":0,"expired":0,"unknown":0}}
     groups={"download_parse_pending":set(),"parsed_estimate_rows":set(),"parsed_category_pending":set(),"category_normalization_pending":set(),"normalized_projection_pending":set(),"fully_ready":set(),"category_no_targets":set()}
+    workset_records=[]
     lifecycle_counts={"trading":0,"execution":0,"waiting_outcome":0,"expired":0,"unknown":0}
     for pid in set(by_id) | actual_ids:
         m=by_id.get(pid,{})
@@ -90,7 +92,9 @@ def _groups():
         rec=m.get("last_successful_stage","").upper()
         downloaded=int(m.get("downloaded_files") or 0)>0
         row_count=d["rows"]
-        cat_done=rec in ("CATEGORY","NORMALIZATION","ACTIVE_CRM_PROJECTION") or pid in cats or int(m.get("category_current") or 0)>0
+        stage_order={"COMMERCIAL_ADMISSION":1,"PRIMARY":2,"DOWNLOAD":3,"PARSE_ESTIMATE_ROWS":4,"CATEGORY":5,"NORMALIZATION":6,"ACTIVE_CRM_PROJECTION":7}
+        rank=stage_order.get(rec,0)
+        cat_done=rank>=5
         norm_done=d["norm"] in ("COMPLETED","SUCCESS") and d["coverage"]
         ready=pid in actual_ids and norm_done
         no_target=cat_done and pid not in cats and int(m.get("category_current") or 0)==0 and int(m.get("category_active") or 0)==0
@@ -105,6 +109,15 @@ def _groups():
             groups["category_no_targets"].add(pid)
             phase=None
         if phase: groups[phase].add(pid)
+        admission=c.get("admission","").upper()
+        admission_state=admission if admission in ("ELIGIBLE","ADMITTED","PASS","ALLOW","PENDING","RUNNING","PROCESSING","REJECTED","OUT_OF_PROFILE","EXCLUDED","INVALID") else ("NOT_RECEIVED" if not admission else "UNKNOWN")
+        primary_state="DONE" if rank>=2 else (str(m.get("primary_status") or "NOT_RECEIVED").upper())
+        download_state="DONE" if rank>=3 else (d.get("q") or "NOT_RECEIVED")
+        parse_state="DONE" if rank>=4 or row_count>0 else "NOT_RECEIVED"
+        category_state="DONE" if cat_done else "NOT_RECEIVED"
+        normalization_state="DONE" if norm_done else (d.get("norm") or "NOT_RECEIVED")
+        crm_state="DONE" if ready else ("DONE" if rank>=7 else "NOT_RECEIVED")
+        workset_records.append({"id":pid,"law":{"LAW44":"44-ФЗ","LAW223":"223-ФЗ"}.get(law,"UNKNOWN"),"stages":{"sync":"PRESENT","admission":admission_state,"primary":primary_state,"download":download_state,"parse":parse_state,"category":category_state,"normalization":normalization_state,"crm":crm_state}})
         for key in ([phase] if phase else []) + (["category_no_targets"] if no_target else []):
             t=totals[key]; t["total"]+=1; t["by_law"][law]+=1; t["lifecycle"][life]+=1
     for k, s in groups.items():
@@ -116,6 +129,13 @@ def _groups():
                 law=c["law"] if c["law"] in ("LAW44","LAW223") else "UNKNOWN"
                 totals[k]["by_law"][law]+=1; totals[k]["lifecycle"][life]+=1
             totals[k]["total"]=len(s)
-    result={"available":True,"source":"WIP-9.3 recovery manifest IDs refreshed against current CRM and document_intelligence; no archive-wide scan","manifest_as_of":"2026-12-16","captured_at":now.isoformat(timespec="seconds"),"manifest_ids":len(ids),"current_ids":len(current),"phases":totals,"lifecycle_population":lifecycle_counts,"category_search_not_run":totals["parsed_category_pending"],"ready_source":"current ACTIVE confirmed opportunity intersect latest complete normalization","refresh_seconds":round(time.monotonic()-started,1)}
+    global _WORKSET_STAGE_RECORDS
+    _WORKSET_STAGE_RECORDS=workset_records
+    result={"available":True,"source":"WIP-9.3 recovery manifest IDs refreshed against current CRM and document_intelligence; no archive-wide scan","manifest_as_of":"2026-12-16","captured_at":now.isoformat(timespec="seconds"),"manifest_ids":len(ids),"current_ids":len(current),"stage_member_ids":len(workset_records),"phases":totals,"lifecycle_population":lifecycle_counts,"category_search_not_run":totals["parsed_category_pending"],"ready_source":"current ACTIVE confirmed opportunity intersect latest complete normalization","refresh_seconds":round(time.monotonic()-started,1)}
     _CACHE.update(at=time.monotonic(),data=result)
     return result
+
+
+def stage_member_records():
+    """Return the latest manifest workset state rows; no additional DB scan."""
+    return list(_WORKSET_STAGE_RECORDS)

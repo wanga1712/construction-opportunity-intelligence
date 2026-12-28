@@ -31,6 +31,15 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(got,{"sync":31674,"admission":31674,"primary":375,"download":10690,"parse":10974,"category":12,"normalization":1078,"crm":44})
         self.assertEqual(inv["sources"]["confirmed_category_facts"][0]["unique_crm_ids"],524)
         self.assertEqual(inv["sources"]["canonical_cards"][0]["unique_crm_ids"],44)
+    def test_kiosk_labels_historical_stages_inactive_and_keeps_download_medals(self):
+        template=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13_kiosk_main.html").read_text()
+        metrics_source=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13_kiosk_wip92_metrics.py").read_text()
+        self.assertIn("parse:'\\u041d\\u0415\\u0410\\u041a\\u0422\\u0418\\u0412\\u0415\\u041d'", template)
+        self.assertIn("i===2||i===3", template)
+        self.assertIn("\\u0418\\u0441\\u0442\\u043e\\u0440\\u0438\\u0447\\u0435\\u0441\\u043a\\u0438", template)
+        self.assertNotIn(" ? ?????????", template)
+        self.assertIn("if stage in ('primary','download'):", metrics_source)
+
     def test_download_only_completion_waits_for_parser(self):
         self.assertEqual(_parse_stage_state("COMPLETED",0,"S13_V2_DOWNLOAD_ONLY",True),"WAITING")
         self.assertEqual(_parse_stage_state("COMPLETED",2,"S13_V2_DOWNLOAD_ONLY",True),"DONE")
@@ -54,12 +63,14 @@ class MonitoringTests(unittest.TestCase):
         self.assertTrue(monitor.is_base_snapshot_time(datetime(2026,12,19,0,0,tzinfo=TZ)))
     def test_kiosk_renders_per_stage_freshness_from_saved_analytics(self):
         html=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13_kiosk_main.html").read_text(encoding="utf-8")
+        metrics_source=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13_kiosk_wip92_metrics.py").read_text(encoding="utf-8")
         self.assertIn("z.monitoring?.stages", html)
         self.assertIn("last_successful_poll_at", html)
         self.assertIn("cohortDate", html)
-        self.assertIn("dq.by_generation?.S13_V2_DOWNLOAD_ONLY", html)
-        self.assertIn("today.created?.jobs", html)
-        self.assertIn("today.completed?.jobs", html)
+        self.assertIn("worksets:z.stage_worksets", html)
+        self.assertIn("pipeline_generation", metrics_source)
+        self.assertIn("S13_V2_DOWNLOAD_ONLY", metrics_source)
+        self.assertNotIn("stageRows[4]", html)
         self.assertIn("Опрос: '+freshText", html)
 
     def test_analytics_timer_keeps_full_snapshot_slots_and_15m_discovery(self):
@@ -132,7 +143,13 @@ class MonitoringTests(unittest.TestCase):
                 def fake_rows(_db, sql, _timeout=8):
                     if "date_trunc" in sql: return [["created","3","2"],["completed","2","1"]]
                     if "GROUP BY pipeline_generation" in sql: return [["S13_V2_DOWNLOAD_ONLY","COMPLETED","2","2"]]
-                    return [["__TOTAL__","2","1"],["PENDING","1","1"],["RUNNING","1","1"]]
+                    if "SELECT 'working',count(*)" in sql:
+                        return [["working","1","1"],["unleased","0","0"],["ready","1","1"],["delayed_retry","0","0"],["failed","0","0"]]
+                    if "SELECT DISTINCT procurement_id" in sql: return [["101"],["102"]]
+                    if "SELECT procurement_id,upper(status)" in sql: return [["101","PROCESSING","true","true"],["101","PENDING","true","false"]]
+                    if "SELECT procurement_id,coalesce(normalized_result" in sql: return [["101","GOLD"]]
+                    if "SELECT l.procurement_id FROM latest" in sql: return [["101"]]
+                    return []
                 full={"documents_global":{"__ACTIVE_TOTAL__":{"jobs":2,"procurements":1},"PENDING":{"jobs":1,"procurements":1},"RUNNING":{"jobs":1,"procurements":1}}}
                 with patch.object(monitor,"_rows",side_effect=fake_rows):
                     result=monitor.discover_and_poll(full)

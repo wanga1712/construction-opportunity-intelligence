@@ -54,22 +54,96 @@ def discover_and_poll(full_data=None) -> dict:
     for stage in STAGES:
         q=QUERIES.get(stage)
         t=time.monotonic()
-        if stage == "download" and full_data is not None and isinstance(full_data.get("documents_global"), dict) and full_data["documents_global"].get("available") is not False:
-            # Reuse the authoritative document queue already queried by the full snapshot.
-            global_docs=full_data["documents_global"]
-            active_total=global_docs.get("__ACTIVE_TOTAL__") or {}
-            groups=[]
-            for state, item in global_docs.items():
-                if state == "__ACTIVE_TOTAL__":
-                    continue
-                if not isinstance(item, dict) or not item.get("jobs") or state.upper() not in ACTIVE:
-                    continue
-                groups.append({"state":state.upper(),"jobs":int(item["jobs"]),"unique_crm_ids":int(item["procurements"]) if item.get("procurements") is not None else None})
-            active_jobs=sum(x["jobs"] for x in groups)
-            working=sum(x["jobs"] for x in groups if x["state"] in WORKING)
-            errors=sum(x["jobs"] for x in groups if x["state"] in ERROR)
-            unique_ids=active_total.get("procurements")
-            payload={"available":True,"signal_supported":True,"source":"documents_global from full analytics snapshot","queue_jobs":int(active_total.get("jobs",active_jobs)),"unique_crm_ids":int(unique_ids) if unique_ids is not None else None,"working":working,"waiting":max(0,int(active_total.get("jobs",active_jobs))-working),"errors":errors,"remaining":int(active_total.get("jobs",active_jobs)),"statuses":groups,"elapsed_ms":0,"reused_full_snapshot":True}
+        if stage == "download":
+            # Queue scope is S13_V2_DOWNLOAD_ONLY; V5 physical keys live separately.
+            download_sql = """SELECT 'working',count(*),count(DISTINCT procurement_id)
+                FROM document_processing_queue
+                WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY'
+                  AND upper(status) IN ('PROCESSING','RUNNING','IN_PROGRESS')
+                  AND lease_expires_at>now() AND heartbeat_at>now()-interval '5 minutes'
+                UNION ALL SELECT 'unleased',count(*),count(DISTINCT procurement_id)
+                FROM document_processing_queue
+                WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY'
+                  AND upper(status) IN ('PROCESSING','RUNNING','IN_PROGRESS')
+                  AND NOT coalesce((lease_expires_at>now() AND heartbeat_at>now()-interval '5 minutes'),false)
+                UNION ALL SELECT 'ready',count(*),count(DISTINCT procurement_id)
+                FROM document_processing_queue
+                WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY'
+                  AND upper(status) IN ('PENDING','QUEUED','RETRY')
+                  AND coalesce(next_attempt_at,'-infinity'::timestamptz)<=now()
+                UNION ALL SELECT 'delayed_retry',count(*),count(DISTINCT procurement_id)
+                FROM document_processing_queue
+                WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY'
+                  AND upper(status) IN ('PENDING','QUEUED','RETRY') AND next_attempt_at>now()
+                UNION ALL SELECT 'failed',count(*),count(DISTINCT procurement_id)
+                FROM document_processing_queue
+                WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY'
+                  AND upper(status) IN ('FAILED','ERROR','INVALID')"""
+            try:
+                rows = _rows("document_intelligence", download_sql, 10)
+                counts = {r[0]: (int(r[1]), int(r[2])) for r in rows}
+                accepted = {int(r[0]) for r in _rows("crm", """WITH latest AS (
+                    SELECT DISTINCT ON (procurement_id) procurement_id,status,normalized_result
+                    FROM procurement_ai_assessments
+                    WHERE normalized_result->>'scope'='primary_qualification.v2'
+                    ORDER BY procurement_id,started_at DESC)
+                    SELECT l.procurement_id FROM latest l
+                    JOIN crm_procurement_scope_authority s USING (procurement_id)
+                    WHERE l.status='SUCCESS' AND l.normalized_result->>'accepted'='true'
+                      AND s.admission_state='ELIGIBLE'
+                      AND s.admission_policy_version='BUSINESS_RESEARCH_ADMISSION_V2'""", 10)}
+                queued = {int(r[0]) for r in _rows("document_intelligence", """SELECT DISTINCT procurement_id
+                    FROM document_processing_queue
+                    WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY'""", 10)}
+                working, ready, delayed, unleased, errors = (counts.get(k, (0, 0)) for k in ("working", "ready", "delayed_retry", "unleased", "failed"))
+                awaiting_placement = len(accepted-queued)
+                waiting = ready[0] + delayed[0] + awaiting_placement
+                active_jobs = working[0] + waiting
+                queue_rows = _rows("document_intelligence", """SELECT procurement_id,upper(status),
+                    coalesce(next_attempt_at,'-infinity'::timestamptz)<=now(),
+                    coalesce((lease_expires_at>now() AND heartbeat_at>now()-interval '5 minutes'),false)
+                    FROM document_processing_queue
+                    WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY'""", 10)
+                queue_ids = sorted({int(r[0]) for r in queue_rows})
+                active_queue_ids = {int(r[0]) for r in queue_rows if r[1].upper() in ("PENDING","QUEUED","RETRY","PROCESSING","RUNNING","IN_PROGRESS")}
+                medal_by_id = {}
+                if queue_ids:
+                    id_list = ",".join(map(str, queue_ids))
+                    medal_rows = _rows("crm", f"""WITH latest AS (
+                        SELECT DISTINCT ON (procurement_id) procurement_id,normalized_result
+                        FROM procurement_ai_assessments
+                        WHERE normalized_result->>'scope'='primary_qualification.v2'
+                          AND procurement_id=ANY(ARRAY[{id_list}]::bigint[])
+                        ORDER BY procurement_id,started_at DESC)
+                        SELECT procurement_id,coalesce(normalized_result->>'original_medal','UNSCORED')
+                        FROM latest""", 10)
+                    medal_by_id = {int(r[0]):r[1].upper() for r in medal_rows}
+                by_medal = {}
+                for procurement_id, status, is_due, valid_lease in queue_rows:
+                    medal = medal_by_id.get(int(procurement_id),"UNSCORED")
+                    item = by_medal.setdefault(medal,{"ready":0,"delayed_retries":0,"working_valid_lease":0,"unleased_processing":0,"failed":0,"completed":0})
+                    st = status.upper()
+                    if st in ("PENDING","QUEUED","RETRY"):
+                        item["ready" if str(is_due).lower() in ("t","true","1") else "delayed_retries"] += 1
+                    elif st in ("PROCESSING","RUNNING","IN_PROGRESS"):
+                        item["working_valid_lease" if str(valid_lease).lower() in ("t","true","1") else "unleased_processing"] += 1
+                    elif st in ("FAILED","ERROR","INVALID"):
+                        item["failed"] += 1
+                    elif st in ("COMPLETED","SUCCESS"):
+                        item["completed"] += 1
+                payload = {"available":True,"signal_supported":True,"source":"document_processing_queue:S13_V2_DOWNLOAD_ONLY/DOWNLOAD_ONLY",
+                    "queue_jobs":active_jobs,"unique_crm_ids":len(active_queue_ids | (accepted-queued)),"working":working[0],
+                    "waiting":waiting,"ready_waiting":ready[0],"delayed_retries":delayed[0],
+                    "awaiting_queue_placement":awaiting_placement,"by_medal":by_medal,"unleased_processing":unleased[0],
+                    "errors":errors[0],"remaining":active_jobs,"statuses":[
+                      {"state":"PROCESSING_VALID_LEASE","jobs":working[0],"unique_crm_ids":working[1]},
+                      {"state":"READY","jobs":ready[0],"unique_crm_ids":ready[1]},
+                      {"state":"DELAYED_RETRY","jobs":delayed[0],"unique_crm_ids":delayed[1]},
+                      {"state":"PROCESSING_WITHOUT_VALID_LEASE","jobs":unleased[0],"unique_crm_ids":unleased[1]},
+                      {"state":"FAILED","jobs":errors[0],"unique_crm_ids":errors[1]}],
+                    "observed_at":observed,"elapsed_ms":round((time.monotonic()-t)*1000)}
+            except Exception as exc:
+                payload={"available":False,"signal_supported":True,"source":"document_processing_queue:S13_V2_DOWNLOAD_ONLY/DOWNLOAD_ONLY","error":type(exc).__name__,"elapsed_ms":round((time.monotonic()-t)*1000)}
         elif q:
             try:
                 rows=_rows(q[0],q[1],12)
@@ -77,14 +151,16 @@ def discover_and_poll(full_data=None) -> dict:
                 groups=[{"state":r[0],"jobs":int(r[1]),"unique_crm_ids":None if len(r)<3 or r[2] in ("", "NULL") else int(r[2])} for r in rows if r[0]!="__TOTAL__"]
                 active_jobs=int(total[1]) if total else sum(x["jobs"] for x in groups if x["state"].upper() not in ERROR)
                 unique_ids=None if not total or len(total)<3 or total[2] in ("", "NULL") else int(total[2])
-                working=sum(x["jobs"] for x in groups if x["state"].upper() in WORKING)
                 errors=sum(x["jobs"] for x in groups if x["state"].upper() in ERROR)
-                payload={"available":True,"signal_supported":True,"source":q[1].split(" FROM ")[1].split(" WHERE ")[0],"queue_jobs":active_jobs,"unique_crm_ids":unique_ids,"working":working,"waiting":max(0,active_jobs-working),"errors":errors,"remaining":active_jobs,"statuses":groups,"elapsed_ms":round((time.monotonic()-t)*1000)}
+                # The first three CRM sources expose no lease/heartbeat fields.
+                unleased=sum(x["jobs"] for x in groups if x["state"].upper() in WORKING)
+                ready=sum(x["jobs"] for x in groups if x["state"].upper() in {"PENDING","QUEUED","RETRY"})
+                payload={"available":True,"signal_supported":True,"source":q[1].split(" FROM ")[1].split(" WHERE ")[0],"queue_jobs":active_jobs,"unique_crm_ids":unique_ids,"working":0,"waiting":ready,"ready_waiting":ready,"delayed_retries":0,"awaiting_queue_placement":None,"unleased_processing":unleased,"errors":errors,"remaining":active_jobs,"statuses":groups,"elapsed_ms":round((time.monotonic()-t)*1000)}
             except Exception as exc:
                 payload={"available":False,"signal_supported":True,"source":q[1],"error":type(exc).__name__,"elapsed_ms":round((time.monotonic()-t)*1000)}
         else:
             payload={"available":True,"signal_supported":False,"source":"existing read-model/status evidence only","reason":UNQUEUED[stage],"queue_jobs":None,"unique_crm_ids":None,"working":None,"waiting":None,"errors":None,"remaining":None,"elapsed_ms":round((time.monotonic()-t)*1000)}
-        payload["active"]=bool(payload.get("available") and payload.get("signal_supported") and (payload.get("queue_jobs") or 0)>0)
+        payload["active"]=bool(payload.get("available") and payload.get("signal_supported") and ((payload.get("working") or 0)+(payload.get("waiting") or 0))>0)
         payload["observed_at"]=observed
         result[stage]=payload
     # Keep daily stage arrivals/completions and generation totals current on every 15-minute discovery.
@@ -132,6 +208,16 @@ def save_last_snapshot(data):
 def stage_freshness(data, discovery):
     old=data.get("monitoring") or {}; prior=old.get("stages") or {}
     stages=discovery.get("stages") or {}
+    # Feed the existing stage cards from authoritative live queue/status values.
+    stage_counts=data.get("stages") or {}
+    for name in ("sync","admission","primary","download"):
+        live=stages.get(name) or {}; item=stage_counts.get(name)
+        if item is not None and live.get("available") and live.get("signal_supported"):
+            item["working"]=live.get("working",0)
+            item["waiting"]=live.get("waiting",0)
+            item["error"]=live.get("errors",0)
+            item["waiting_breakdown"]={"ready":live.get("ready_waiting"),"delayed_retries":live.get("delayed_retries"),"awaiting_queue_placement":live.get("awaiting_queue_placement")}
+            item["unleased_processing"]=live.get("unleased_processing",0)
     for name,p in stages.items():
         prior_item=prior.get(name,{})
         for key in ("arrived_today","completed_today","last_full_snapshot_at","last_successful_poll_at","last_successful_payload","analytical","last_analytical_poll_at"):
@@ -142,7 +228,7 @@ def stage_freshness(data, discovery):
             p["last_analytical_poll_at"]=p.get("observed_at")
             p["analytical"]={k:p.get(k) for k in ("observed_at","queue_jobs","unique_crm_ids","working","waiting","errors","remaining","statuses","elapsed_ms")}
             p["last_successful_payload"]={k:v for k,v in p.items() if k not in ("last_successful_payload",)}
-            p["state"]="PROCESSING" if p.get("working") else ("WAITING" if p.get("queue_jobs") else "IDLE")
+            p["state"]="PROCESSING" if p.get("working") else ("WAITING" if p.get("waiting") else ("UNLEASED" if p.get("unleased_processing") else ("ERROR" if p.get("errors") else "IDLE")))
         elif p.get("available") and not p.get("signal_supported"):
             p["state"]="NOT_EXPOSED"
         elif prior_item.get("last_successful_payload"):
@@ -156,8 +242,23 @@ def stage_freshness(data, discovery):
             p["state"]="ERROR"
     download=stages.get("download",{})
     if data.get("documents_global") and download.get("today") is not None:
-        data["documents_global"]["today"]=download["today"]
-        data["documents_global"]["by_generation"]=download.get("by_generation",{})
+        docs=data["documents_global"]
+        docs["today"]=download["today"]
+        docs["by_generation"]=download.get("by_generation",{})
+        # The existing kiosk template reads these summary keys for stage 4.
+        # Project them from DOWNLOAD_ONLY so historical V4 PROCESSING rows do not leak in.
+        status_counts={x.get("state"):x for x in download.get("statuses",[])}
+        working=status_counts.get("PROCESSING_VALID_LEASE",{})
+        unleased=status_counts.get("PROCESSING_WITHOUT_VALID_LEASE",{})
+        ready=status_counts.get("READY",{})
+        delayed=status_counts.get("DELAYED_RETRY",{})
+        failed=status_counts.get("FAILED",{})
+        docs["PROCESSING"]={"jobs":int(working.get("jobs",0))+int(unleased.get("jobs",0)),
+            "procurements":int(working.get("unique_crm_ids",0) or 0)+int(unleased.get("unique_crm_ids",0) or 0),
+            "valid_lease":int(working.get("jobs",0)),"fresh_heartbeat":int(working.get("jobs",0))}
+        docs["FAILED"]={"jobs":int(failed.get("jobs",0)),"procurements":int(failed.get("unique_crm_ids",0) or 0),"valid_lease":0,"fresh_heartbeat":0}
+        docs["__ACTIVE_TOTAL__"]={"jobs":int(working.get("jobs",0))+int(unleased.get("jobs",0))+int(ready.get("jobs",0))+int(delayed.get("jobs",0)),
+            "procurements":int(working.get("unique_crm_ids",0) or 0)+int(unleased.get("unique_crm_ids",0) or 0)+int(ready.get("unique_crm_ids",0) or 0)+int(delayed.get("unique_crm_ids",0) or 0)}
     data["monitoring"]={**discovery,"stages":stages,"active_stage_poll_interval_minutes":15,"queue_discovery_interval_minutes":15}
     return data
 
