@@ -32,6 +32,51 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
                     contract_number="C-19", pipeline_generation=PIPELINE_DOWNLOAD_ONLY,
                     research_action="DOWNLOAD_ONLY", claim_token="claim-71")
 
+    def test_internal_filestore_transport_rewrite_preserves_v5_identity(self):
+        from tender_documents_research.document_processor.documentation_links_loader import (
+            SourceLinksRepository,
+        )
+
+        source_url = (
+            "https://int.zakupki.gov.ru/filestore/public/contract-v1/files/uid/document.pdf"
+        )
+        source_document_id = 9142
+        physical_key = SourceLinksRepository.v5_physical_key(
+            "links_documentation_44_fz", source_document_id, source_url
+        )
+        source_identity = (source_document_id, physical_key)
+
+        client = HttpFileClient(None, None, Mock())
+        transport_url = client._public_filestore_transport_url(source_url)
+        transport_key = SourceLinksRepository.v5_physical_key(
+            "links_documentation_44_fz", source_document_id, transport_url
+        )
+        self.assertNotEqual(physical_key, transport_key)
+        response = object()
+        client.session.request = Mock(return_value=response)
+        with patch(
+            "tender_documents_research.document_processor.http_start_boundary.request_context"
+        ) as request_context:
+            actual = client._request("GET", source_url, eis_url=source_url, stream=True)
+
+        self.assertIs(actual, response)
+        client.session.request.assert_called_once_with(
+            "GET",
+            "https://zakupki.gov.ru/filestore/public/contract-v1/files/uid/document.pdf",
+            stream=True,
+        )
+        request_context.assert_called_once_with("DOWNLOAD", source_url)
+        self.assertEqual(source_url.split("/", 3)[2], "int.zakupki.gov.ru")
+        self.assertEqual(
+            source_identity,
+            (
+                source_document_id,
+                SourceLinksRepository.v5_physical_key(
+                    "links_documentation_44_fz", source_document_id, source_url
+                ),
+            ),
+        )
+
     def test_http_local_write_failure_is_not_downgraded_to_transport_miss(self):
         client = HttpFileClient(None, None, Mock())
         response = MagicMock()

@@ -5,7 +5,7 @@
 
 ## WIP-9.4.5 — финальная эксплуатационная приёмка этапов 1–4 (2026-12-28)
 
-**Status: BLOCKED — автоматический V5 DOWNLOAD_ONLY consumer активен, но фактическое скачивание сейчас упирается в повторяющиеся таймауты EIS; WIP не закрыт.**
+**Status: BLOCKED — internal EIS filestore network routing is fixed and verified; residual queue failures remain in archive extraction and other per-procurement processing.**
 
 Согласованный read-model snapshot S13 (15:24 MSK):
 
@@ -14,11 +14,13 @@
 - Этап 3: текущий deployed selector содержит 195 уникальных кандидатов; все 195 имеют принятый актуальный PRIMARY, новых AI-вызовов по этому множеству не требуется. Распределение текущего множества: GOLD 16, SILVER 111, BRONZE 25, WOOD 43. Накопленная история принятых PRIMARY — 552 уникальных CRM ID; это не очередь и не знаменатель кандидатов.
 - Этап 4: 511 текущих ELIGIBLE принятых PRIMARY с медалью в `S13_V2_DOWNLOAD_ONLY`: 395 завершены с `documents_ready_for_parsing=true`, 5 имеют действующий lease/свежий heartbeat, 73 ожидают, 14 в ошибке (9 FAILED и 5 COMPLETED без подтверждения готовности), 24 исключены (23 SKIPPED_NOT_TARGET, 1 NO_LINKS). Медали того же множества: GOLD 29, SILVER 250, BRONZE 63, WOOD 169. Не поставленных в очередь — 0. Очередь V2 отдельно от физической идентичности V5.
 
-Все пять существующих band units активны и используют штатный V5 DOWNLOAD_ONLY runtime. После старта служб в 06:45 MSK автоматически завершено 59 закупок; последняя — 489669 в 11:10 MSK с `documents_ready_for_parsing=true`. В текущих логах 14:53–15:21 MSK видны повторные `ConnectTimeoutError` к `int.zakupki.gov.ru` (прямой путь и прокси). Пять текущих lease обновляются, но успешного скачивания после 11:10 нет. 489709 и 489710 остаются PENDING с нулём попыток за занятостью активных workers; задания и службы вручную не менялись. Это конкретный внешний сетевой блокер для текущего завершения, а не отсутствие consumer.
+До исправления исходящие запросы к internal EIS filestore завершались таймаутами; это объясняет отсутствие успешной загрузки после 11:10 на предыдущем снимке. После установки transport mapping контрольный документ скачан, пять DOWNLOAD_ONLY units были активны на проверке 19:07 MSK, а очередь продвинулась. Текущие остаточные ошибки — архивная распаковка и другие ошибки отдельных закупок; контрольные PENDING задания и другие queue state вручную не менялись.
 
 Read-model киоска исправлен без изменения HTML/CSS/компоновки: 552 принятых результата отделены от 195 кандидатов, HOLD вынесен из ожидающей очереди, а 24 исключения этапа 4 раскрыты по статусам. `py_compile` и `tests.test_s13_kiosk_monitoring` прошли (12/12). Физическая визуальная приёмка и screenshot уже приняты пользователем; повторно не выполнялись.
 
-395 закупок подтверждённо готовы к этапу 5. Парсер не запускался. WIP-RECOVERY-01 остаётся DEFERRED. WIP-9.4.5 нельзя закрыть как PRODUCTION_READY до восстановления успешного сетевого скачивания и подтверждения непрерывного продвижения заданий при естественном потоке.
+Network route fix deployed to runtime: internal int.zakupki.gov.ru public-filestore URLs are mapped to zakupki.gov.ru only for outbound HTTP transport. The source URL and V5 physical identity remain unchanged. The control file was fetched via the existing HttpFileClient and shared EIS gate: 34,223 bytes, SHA-256 f6b7698fef127e5ba124ddf58d0321445c33cf57910e089516c50380abdec249. All five DOWNLOAD_ONLY units were sequentially restarted on the fixed runtime and were active at 19:07 MSK. Targeted read-only queue snapshot: 449 procurements currently have documents_ready_for_parsing=true; 46 have latest FAILED status, including 32 RAR/archive-extraction failures and 14 other failures. No queue status was reset and successful documents were not re-downloaded.
+
+В актуальном targeted snapshot 449 закупок подтверждённо готовы к этапу 5; парсер не запускался. WIP-RECOVERY-01 остаётся DEFERRED. WIP-9.4.5 остаётся BLOCKED до разбора и штатного разрешения оставшихся ошибок; успешные скачивания не повторялись.
 ## WIP-9.4.5 — kiosk live queue read-model correction (2026-12-24)
 
 **Status: deployed to the kiosk backend; pipeline services were not changed.** The existing read-model owner `deploy/s13/kiosk/s13_kiosk_monitoring.py` now supplies the stage cards from authoritative queue/status sources. The existing page, HTML/CSS and layout are unchanged.
