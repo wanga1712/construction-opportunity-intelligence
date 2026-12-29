@@ -208,6 +208,18 @@ def save_last_snapshot(data):
 def stage_freshness(data, discovery, metrics_module=None):
     old=data.get("monitoring") or {}; prior=old.get("stages") or {}
     stages=discovery.get("stages") or {}
+    # Daily throughput uses operation timestamps and must refresh on discovery-only polls.
+    # The metrics module resolves the date in Europe/Moscow; the live backlog is preserved.
+    if metrics_module is not None:
+        refresh_daily = getattr(metrics_module, "refresh_daily_operations", None)
+        if callable(refresh_daily):
+            data["daily_operations"] = refresh_daily()
+        else:
+            data["daily_operations"] = {
+                "available": False,
+                "reason": "daily operation source is unavailable",
+                "stages": {},
+            }
     # Refresh the cumulative pipeline workset from this same poll's source snapshot.
     # The selector is intentionally not rerun here; new memberships are admitted on full snapshots.
     if metrics_module is not None and data.get("stage_worksets",{}).get("available"):

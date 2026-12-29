@@ -618,6 +618,21 @@ def _daily_operations():
     inactive={k:{"incoming":None,"completed":None,"law_split":None,"opening_balance":None,"working":None,"waiting":None,"errors":None,"excluded":None,"hold":None,"active":False,"source":"inactive; no current operation source"} for k in ("category","normalization","crm")}
     return {"date":datetime.now(TZ).date().isoformat(),"timezone":"Europe/Moscow","day_start":"00:00","day_end":"24:00","stages":{"sync":sync,"admission":admission,"primary":primary,"download":dl,"parse":parse,**inactive}}
 
+def refresh_daily_operations():
+    """Refresh timestamp-based daily counters for every scheduled dashboard poll."""
+    try:
+        result = _daily_operations()
+        result["available"] = True
+        return result
+    except Exception as exc:
+        return {
+            "available": False,
+            "error": type(exc).__name__,
+            "date": datetime.now(TZ).date().isoformat(),
+            "timezone": "Europe/Moscow",
+            "stages": {},
+        }
+
 def _parse_stage_state(queue_state, parsed_rows, generation="", documents_ready_for_parsing=False):
     if parsed_rows > 0: return "DONE"
     if queue_state in ("COMPLETED","SUCCESS") and generation=="S13_V2_DOWNLOAD_ONLY" and documents_ready_for_parsing: return "WAITING"

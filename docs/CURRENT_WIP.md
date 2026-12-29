@@ -24,7 +24,8 @@ State: corrected runtime and kiosk read-model deployed; two exhausted download j
 - Stage 4 is restricted to `S13_V2_DOWNLOAD_ONLY` plus `DOWNLOAD_ONLY`; it separates today’s created/completed-ready IDs, valid-lease work, immediately runnable work, delayed retries, today’s errors, unresolved prior errors and policy exclusions. V5 remains the physical-file identity, not a queue generation.
 - Stage 5 handoff counts only today’s completed-ready V2 IDs without structured estimate rows. Stages 5–8 remain inactive/disabled as applicable; historical results are not counted as current throughput. No parser or category search was started.
 - Data sources are the authoritative CRM, admission, assessment and V2 queue operation timestamps in the deployed read-model. Sync errors are reported as sync-job statistics, not represented as CRM IDs. Fields without a reliable timestamp or current-queue source render UNKNOWN, never zero.
-- Targeted monitoring and PRIMARY producer tests passed 37/37 on the project venv. RECOVERY-01 remains DEFERRED.
+- The kiosk had a specific stale-data defect: discovery-only 15-minute polls refreshed queue/workset state but preserved the prior full-snapshot `daily_operations`. Added timestamp-based daily refresh to every scheduled poll; the Europe/Moscow day is recomputed while live backlog carries across midnight.
+- Added an intermediate-poll regression test. `tests.test_s13_kiosk_monitoring` passes 19/19 on the project venv; kiosk monitoring sources compile and `git diff --check` passes. RECOVERY-01 remains DEFERRED.
 
 
 # Current WIP authority

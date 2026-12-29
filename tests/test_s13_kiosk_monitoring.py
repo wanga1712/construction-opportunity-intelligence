@@ -129,6 +129,25 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(result["primary"]["medals"],{"GOLD":2})
         self.assertEqual(result["events"]["pipeline"]["stages"],{"primary":{"arrived_today":1}})
 
+    def test_stage_freshness_refreshes_daily_operations_on_intermediate_poll(self):
+        class FakeMetrics:
+            def refresh_daily_operations(self):
+                return {"available": True, "date": "2026-12-29", "stages": {"sync": {"incoming": 56}}}
+
+            def refresh_stage_worksets(self, old):
+                return {**old, "refresh_available": False}
+
+        data = {
+            "daily_operations": {"date": "2026-12-28", "stages": {}},
+            "stage_worksets": {"available": True},
+            "primary": {},
+            "events": {},
+            "stages": {},
+        }
+        result = monitor.stage_freshness(data, {"stages": {}}, FakeMetrics())
+        self.assertEqual(result["daily_operations"]["date"], "2026-12-29")
+        self.assertEqual(result["daily_operations"]["stages"]["sync"]["incoming"], 56)
+
     def test_stage_freshness_exposes_refresh_failure_without_replacing_with_old_snapshot(self):
         class FakeMetrics:
             def refresh_stage_worksets(self, old):
