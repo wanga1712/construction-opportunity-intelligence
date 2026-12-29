@@ -57,30 +57,65 @@ class MonitoringTests(unittest.TestCase):
         self.assertNotIn(" ? ?????????", template)
         self.assertIn("if stage in ('primary','download'):", metrics_source)
 
-    def test_daily_operations_uses_source_timestamps_and_current_v2_queue(self):
+    def test_daily_operations_uses_operation_timestamps_and_law_ids(self):
         crm_rows=[["sync.new","56"],["sync.law.44","46"],["sync.law.223","10"],
-                  ["sync.updated","84"],["admission.checked","56"],["admission.ELIGIBLE","56"],
-                  ["primary.started","54"],["primary.accepted","54"],["primary.error","0"],
-                  ["primary.new_without_accepted","3"],["primary.medal.GOLD","1"],
-                  ["primary.medal.SILVER","29"],["primary.medal.BRONZE","6"],
-                  ["primary.medal.WOOD","18"],["sync.error_jobs","0"]]
-        docs_rows=[["created","0"],["completed_ready","0"],["working","0"],
-                   ["waiting","0"],["delayed","0"],["errors_today","0"],
-                   ["errors_prior","46"],["excluded_today","0"],["parse_handoff","0"]]
-        with patch.object(metrics,"_psql",side_effect=[crm_rows,docs_rows]) as query:
+                  ["sync.updated","7"],["sync.source_updated","9"],["admission.checked","56"],
+                  ["admission.ELIGIBLE","52"],["admission.EXCLUDED","2"],["admission.REJECTED","1"],
+                  ["admission.FAILED","1"],["primary.started","54"],["primary.accepted","54"],
+                  ["primary.completed","54"],["primary.error","1"],["primary.law.44","31"],
+                  ["primary.law.223","23"],["primary.medal.GOLD","1"],["primary.medal.SILVER","29"],
+                  ["primary.medal.BRONZE","6"],["primary.medal.WOOD","18"],
+                  ["primary.new_without_accepted","3"],["sync.error_jobs","0"]]
+        docs_rows=[["created","5"],["completed_ready","2"],["working","2"],["waiting","3"],
+                   ["delayed","1"],["errors_today","1"],["errors_prior","46"],
+                   ["excluded_today","2"],["completed_id","81001"],["completed_id","81002"]]
+        law_rows=[["44","1"],["223","1"]]
+        with patch.object(metrics,"_psql",side_effect=[crm_rows,docs_rows,law_rows]) as query:
             got=metrics._daily_operations()
-        self.assertEqual(got["date"],datetime.now(TZ).date().isoformat())
-        self.assertEqual(got["stages"]["sync"]["source_updates_existing"],84)
-        self.assertEqual(got["stages"]["primary"]["medals_today"],
-                         {"GOLD":1,"SILVER":29,"BRONZE":6,"WOOD":18})
+        self.assertEqual(got["stages"]["sync"]["crm_updates_existing"],7)
+        self.assertEqual(got["stages"]["sync"]["source_updates_existing"],9)
+        self.assertEqual(got["stages"]["admission"]["errors"],1)
+        self.assertEqual(got["stages"]["admission"]["excluded"],3)
+        self.assertEqual(got["stages"]["primary"]["law_split"],{"44":31,"223":23,"?":None})
+        self.assertEqual(got["stages"]["download"]["law_split"],{"44":1,"223":1,"?":None})
+        self.assertIsNone(got["stages"]["parse"]["waiting"])
+        self.assertIn("UNKNOWN",got["stages"]["parse"]["source"])
         crm_sql=query.call_args_list[0].args[1]
         doc_sql=query.call_args_list[1].args[1]
+        law_sql=query.call_args_list[2].args[1]
+        self.assertIn("crm_updated_at",crm_sql)
         self.assertIn("source_updated_at",crm_sql)
-        self.assertNotIn("crm_updated_at",crm_sql)
-        self.assertIn("accepted_today AS (SELECT DISTINCT ON (procurement_id)",crm_sql)
-        self.assertIn("ORDER BY procurement_id,created_at DESC,id DESC",doc_sql)
-        self.assertIn("COUNT(DISTINCT PROCUREMENT_ID)",doc_sql.upper())
+        self.assertIn("primary.law.",crm_sql)
+        self.assertIn("completed_at>=s AND completed_at<e",doc_sql)
+        self.assertNotIn("parse_handoff",doc_sql)
+        self.assertIn("unnest(ARRAY[81001,81002]",law_sql)
         self.assertNotIn("_event_journal",crm_sql+doc_sql)
+
+    def test_daily_rollover_resets_day_counts_but_keeps_live_queue(self):
+        def crm(new):
+            return [["sync.new",str(new)],["sync.law.44",str(new)],["admission.checked",str(new)],
+                    ["admission.ELIGIBLE",str(new)],["primary.started","0"],["primary.accepted","0"],
+                    ["primary.completed","0"],["primary.error","0"],["primary.new_without_accepted","0"],
+                    ["sync.error_jobs","0"]]
+        day1=[["created","1"],["completed_ready","1"],["working","2"],["waiting","3"],
+              ["delayed","1"],["errors_today","0"],["errors_prior","4"],["excluded_today","0"],
+              ["completed_id","81001"]]
+        day2=[["created","0"],["completed_ready","0"],["working","2"],["waiting","3"],
+              ["delayed","1"],["errors_today","0"],["errors_prior","4"],["excluded_today","0"]]
+        with patch.object(metrics,"_psql",side_effect=[crm(1),day1,[["44","1"]],crm(0),day2]) as query:
+            first=metrics._daily_operations(datetime(2026,12,29,23,59,tzinfo=TZ))
+            second=metrics._daily_operations(datetime(2026,12,30,0,1,tzinfo=TZ))
+        self.assertEqual(first["date"],"2026-12-29")
+        self.assertEqual(second["date"],"2026-12-30")
+        self.assertEqual(first["stages"]["sync"]["incoming"],1)
+        self.assertEqual(second["stages"]["sync"]["incoming"],0)
+        self.assertEqual(first["stages"]["download"]["completed"],1)
+        self.assertEqual(second["stages"]["download"]["completed"],0)
+        self.assertEqual((first["stages"]["download"]["working"],first["stages"]["download"]["waiting"]),(2,3))
+        self.assertEqual((second["stages"]["download"]["working"],second["stages"]["download"]["waiting"]),(2,3))
+        sqls=[call.args[1] for call in query.call_args_list]
+        self.assertTrue(any("2026-12-29T00:00:00+03:00" in sql and "2026-12-30T00:00:00+03:00" in sql for sql in sqls))
+        self.assertTrue(any("2026-12-30T00:00:00+03:00" in sql and "2026-12-31T00:00:00+03:00" in sql for sql in sqls))
 
     def test_download_only_completion_waits_for_parser(self):
         self.assertEqual(_parse_stage_state("COMPLETED",0,"S13_V2_DOWNLOAD_ONLY",True),"WAITING")
