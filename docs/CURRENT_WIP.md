@@ -1,6 +1,18 @@
 ## WIP-RECOVERY-01 — DEFERRED
 
 [Исторический recovery-контур](WIP_RECOVERY_01.md) и [сверка 2026-12-28](WIP_RECOVERY_01_RECONCILIATION_2026-12-28.md) зарегистрированы как отложенная задача. Запрещено начинать реализацию, актуализацию выборки, повторный PRIMARY, постановку заданий или скачивание до полной документированной эксплуатационной приёмки основного конвейера. После приёмки понадобятся отдельное решение о запуске и актуальный manifest.
+### WIP-9.4.5 — maintenance deployment (2026-12-29)
+
+State: corrected runtime and kiosk read-model deployed; two exhausted download jobs remain address-listed, with no retry performed. Canonical and published HEAD: e2f5cb64c1c62c65112c89cc3ebac1f537fb3f31.
+
+- Targeted checks in the project venv: tests.test_download_only_stage4 29/29 and tests.test_s13_kiosk_monitoring 17/17; affected files compiled and git diff --check passed.
+- The existing hash-pinned deployment helper installed canonical http_client.py, file_validator.py, archive_extractor.py, and downloader.py to /opt/tender_documents_research/document_processor. All four runtime SHA-256 values match the published candidates. Transaction originals and rollback material are in /data/tender-documents/wip945-20261229-runtime.
+- Before maintenance, the V2 DOWNLOAD_ONLY queue had zero PROCESSING rows. Exactly five tender-docs-band-* consumers were stopped with their existing SIGTERM/120-second stop policy and restarted at 07:35 MSK. All five are active. Their existing priority, request, retry, and schedule settings were not changed.
+- The existing kiosk installer deployed s13_kiosk_wip92_metrics.py to /usr/local/bin; its SHA-256 matches canonical. s13-dashboard3.service is active after restart at 07:34 MSK. HTML/CSS and layout were not changed.
+- Exact broken-file manifest: /data/tender-documents/wip945-20261229-runtime/invalid-physical-files.json, SHA-256 ff7e1936f4929153dc2221cf2e144e4aa6d015a01c304d649a0d379267e019cf. It lists four V5 physical rows for procurements 489636 and 489672. All four saved payloads were previously identified as HTML responses rather than RAR data; two rows still say COMPLETED in DB despite that invalid payload. Both jobs remain FAILED, attempt_count 3. No successful documents were repeated and no queue state was changed.
+- Existing queue recovery has no address-specific operation for these exhausted rows; the previously inspected bounded retry operation made no eligible change. The two jobs therefore remain listed for a supported targeted recovery path. No mass retry was issued.
+- No parser or category search was started. WIP-RECOVERY-01 remains DEFERRED.
+
 # Current WIP authority
 
 ### WIP-9.4.5 close-out  kiosk read-model and archive response validation (2026-12-28)
