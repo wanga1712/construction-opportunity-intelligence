@@ -1,6 +1,27 @@
 ## WIP-RECOVERY-01 — DEFERRED
 
 [Исторический recovery-контур](WIP_RECOVERY_01.md) и [сверка 2026-12-28](WIP_RECOVERY_01_RECONCILIATION_2026-12-28.md) зарегистрированы как отложенная задача. Запрещено начинать реализацию, актуализацию выборки, повторный PRIMARY, постановку заданий или скачивание до полной документированной эксплуатационной приёмки основного конвейера. После приёмки понадобятся отдельное решение о запуске и актуальный manifest.
+### WIP-9.4.5 — dispatcher daily monitor (2026-12-29; visual acceptance BLOCKED)
+
+Published and deployed kiosk renderer HEAD `d8df143eb893c747eff9dac310f99ad1ef6f4b7a`; `s13-dashboard3.service` is active. The downloader and queue were not changed. The 1920×1080 physical screenshot is [docs/evidence/wip945-dispatch-kiosk-20261229.png](evidence/wip945-dispatch-kiosk-20261229.png), SHA-256 `6aa1973c6b16acb66ae706c77b4617b2da08659bfd91281f5b7192f4a4642a9c`. It shows clipped right-side table columns and the screen therefore does not pass visual acceptance.
+
+The live API snapshot is dated 2026-12-29, Europe/Moscow, captured 11:00:03; monitoring observed it at 11:15:02. It reports these per-stage daily values:
+
+| Stage | Incoming / processed today | 44-ФЗ / 223-ФЗ | Working / waiting | Errors / excluded / HOLD | Evidence source |
+|---|---:|---:|---:|---:|---|
+| 1 S7 → S13 | 56 / 56 | 46 / 10 | UNKNOWN / UNKNOWN | 0 sync-job errors; other states UNKNOWN | CRM creation timestamps and sync-job timestamps |
+| 2 Commercial admission | 56 / 56 checked; 56 ELIGIBLE | 46 / 10 | UNKNOWN / 0 | 0 / 0 / 0 | authority.admission_evaluated_at |
+| 3 Gonka PRIMARY | 54 / 54 accepted; medals G1/S29/B6/W18 | UNKNOWN | UNKNOWN / UNKNOWN | 0 errors; 3 new IDs without accepted PRIMARY | assessment started_at/completed_at; selector result |
+| 4 DOWNLOAD_ONLY | 53 new tasks / 0 completed-ready | UNKNOWN | 4 / 43; delayed retry 1 | 5 today / 0 excluded / HOLD UNKNOWN; 46 unresolved prior-day errors | S13_V2_DOWNLOAD_ONLY task timestamps and valid lease+heartbeat |
+| 5 Parsing | 0 confirmed waiting from today's ready downloads | UNKNOWN | UNKNOWN / 0 | UNKNOWN | today's completed-ready V2 tasks lacking structured estimate rows |
+| 6 Category search | inactive | UNKNOWN | UNKNOWN / UNKNOWN | UNKNOWN | disabled stage |
+| 7 Normalization | inactive | UNKNOWN | UNKNOWN / UNKNOWN | UNKNOWN | no current operation source |
+| 8 CRM projection | inactive | UNKNOWN | UNKNOWN / UNKNOWN | UNKNOWN | no current operation source |
+
+Stage 1 separately reports 84 existing CRM IDs updated today; these are not new arrivals. The three new IDs without accepted PRIMARY are `489758`, `489761`, `489763`; the current selector excluded them because the trading deadline was under two days away. Of 54 accepted PRIMARY IDs, 53 new V2 tasks were created and one already had a FAILED task; it was not reset. No repeated qualification was run. Counts unavailable from the documented operation source remain UNKNOWN.
+
+The dashboard source and saved screenshot do not establish a date-rollover test. The measured snapshot changes during runtime, but rollover behavior and the clipped physical layout remain acceptance gates. The prior targeted kiosk test result is 19/19; no tests were repeated for this documentation/evidence update.
+
 ### WIP-9.4.5 — maintenance deployment (2026-12-29)
 
 State: corrected runtime and kiosk read-model deployed; two exhausted download jobs remain address-listed, with no retry performed. Canonical and published HEAD: e2f5cb64c1c62c65112c89cc3ebac1f537fb3f31.
