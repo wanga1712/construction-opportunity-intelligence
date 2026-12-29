@@ -4,7 +4,7 @@ import json, os, sqlite3, subprocess, time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-_CACHE = {"at": 0, "data": None}
+_CACHE = {"at": 0, "data": None, "msk_date": None}
 TZ = ZoneInfo("Europe/Moscow")
 try:
     import wip932_recovery_backlog as _recovery_backlog_module
@@ -563,6 +563,61 @@ def refresh_stage_worksets(worksets):
     except Exception as exc:
         return {**worksets,'refresh_error':type(exc).__name__,'refresh_available':False}
 
+
+def _daily_operations():
+    """Facts from operation timestamps; observation-journal timestamps are not throughput."""
+    crm_sql = r"""
+    WITH b AS (SELECT date_trunc('day',now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow' s),
+    n AS (SELECT p.id,CASE WHEN p.source_table LIKE '%44%' THEN '44' WHEN p.source_table LIKE '%223%' THEN '223' ELSE '?' END law
+          FROM crm_procurements p,b WHERE p.crm_created_at>=b.s AND p.crm_created_at<b.s+interval '1 day'),
+    a AS (SELECT procurement_id,upper(status) status,started_at,completed_at,normalized_result
+          FROM procurement_ai_assessments WHERE normalized_result->>'scope'='primary_qualification.v2'),
+    accepted_today AS (SELECT DISTINCT ON (procurement_id) procurement_id,upper(normalized_result->>'original_medal') medal
+          FROM a,b WHERE completed_at>=b.s AND completed_at<b.s+interval '1 day' AND status='SUCCESS'
+            AND normalized_result->>'accepted'='true'
+          ORDER BY procurement_id,completed_at DESC,started_at DESC)
+    SELECT 'sync.new',count(DISTINCT id)::text FROM n
+    UNION ALL SELECT 'sync.law.'||law,count(DISTINCT id)::text FROM n GROUP BY law
+    UNION ALL SELECT 'sync.updated',count(DISTINCT p.id)::text FROM crm_procurements p,b WHERE p.crm_created_at<b.s AND p.source_updated_at>=b.s AND p.source_updated_at<b.s+interval '1 day'
+    UNION ALL SELECT 'admission.checked',count(DISTINCT n.id)::text FROM n JOIN crm_procurement_scope_authority x ON x.procurement_id=n.id,b WHERE x.admission_evaluated_at>=b.s AND x.admission_evaluated_at<b.s+interval '1 day'
+    UNION ALL SELECT 'admission.'||upper(coalesce(x.admission_state,'UNKNOWN')),count(DISTINCT n.id)::text FROM n JOIN crm_procurement_scope_authority x ON x.procurement_id=n.id,b WHERE x.admission_evaluated_at>=b.s AND x.admission_evaluated_at<b.s+interval '1 day' GROUP BY upper(coalesce(x.admission_state,'UNKNOWN'))
+    UNION ALL SELECT 'primary.started',count(DISTINCT procurement_id)::text FROM a,b WHERE started_at>=b.s AND started_at<b.s+interval '1 day'
+    UNION ALL SELECT 'primary.completed',count(DISTINCT procurement_id)::text FROM a,b WHERE completed_at>=b.s AND completed_at<b.s+interval '1 day'
+    UNION ALL SELECT 'primary.accepted',count(DISTINCT procurement_id)::text FROM a,b WHERE completed_at>=b.s AND completed_at<b.s+interval '1 day' AND status='SUCCESS' AND normalized_result->>'accepted'='true'
+    UNION ALL SELECT 'primary.error',count(DISTINCT procurement_id)::text FROM a,b WHERE completed_at>=b.s AND completed_at<b.s+interval '1 day' AND status IN ('FAILED','ERROR','INVALID')
+    UNION ALL SELECT 'primary.medal.'||coalesce(medal,'UNKNOWN'),count(*)::text FROM accepted_today GROUP BY medal
+    UNION ALL SELECT 'primary.new_without_accepted',count(DISTINCT n.id)::text FROM n WHERE NOT EXISTS (SELECT 1 FROM a,b WHERE a.procurement_id=n.id AND a.completed_at>=b.s AND a.completed_at<b.s+interval '1 day' AND a.status='SUCCESS' AND a.normalized_result->>'accepted'='true')
+    UNION ALL SELECT 'sync.error_jobs',coalesce(sum(error_count),0)::text FROM crm_sync_jobs,b WHERE coalesce(finished_at,started_at)>=b.s AND coalesce(finished_at,started_at)<b.s+interval '1 day'
+    """
+    raw=_psql("crm",crm_sql,18)
+    v={r[0]:int(r[1]) for r in raw if len(r)>1 and r[1].lstrip("-").isdigit()}
+    laws={k:v.get("sync.law."+k) for k in ("44","223","?")}
+    src="CRM: crm_created_at/source_updated_at; authority.admission_evaluated_at; assessments.started_at/completed_at; sync-job timestamps; MSK day"
+    sync={"incoming":v.get("sync.new"),"completed":v.get("sync.new"),"law_split":laws,"opening_balance":None,"working":None,"waiting":None,"errors":None,"error_jobs":v.get("sync.error_jobs"),"excluded":None,"hold":None,"source_updates_existing":v.get("sync.updated"),"source":src}
+    ast={k.split(".",1)[1]:n for k,n in v.items() if k.startswith("admission.") and k!="admission.checked"}
+    checked=v.get("admission.checked"); new=v.get("sync.new")
+    admission={"incoming":new,"completed":checked,"law_split":laws,"opening_balance":None,"working":None,"waiting":None if new is None or checked is None else max(0,new-checked),"errors":ast.get("EXCLUDED",0)+ast.get("REJECTED",0),"excluded":ast.get("EXCLUDED",0)+ast.get("REJECTED",0),"hold":ast.get("HOLD",0),"states":ast,"source":src}
+    primary={"incoming":v.get("primary.started"),"completed":v.get("primary.accepted"),"evaluations_completed":v.get("primary.completed"),"reused_saved_scores":None,"law_split":None,"opening_balance":None,"working":None,"waiting":None,"errors":v.get("primary.error"),"excluded":None,"hold":None,"new_without_accepted":v.get("primary.new_without_accepted"),"medals_today":{m:v.get("primary.medal."+m) for m in ("GOLD","SILVER","BRONZE","WOOD")},"source":src}
+    doc_sql=r"""
+    WITH b AS (SELECT date_trunc('day',now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow' s),
+    q AS (SELECT DISTINCT ON(procurement_id) procurement_id,upper(status) status,created_at,started_at,completed_at,next_attempt_at,lease_expires_at,heartbeat_at,lower(coalesce(category_context->>'documents_ready_for_parsing','false')) IN ('true','t','1') ready
+          FROM document_processing_queue WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY' ORDER BY procurement_id,created_at DESC,id DESC)
+    SELECT 'created',count(DISTINCT procurement_id)::text FROM document_processing_queue,b WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY' AND created_at>=s AND created_at<s+interval '1 day'
+    UNION ALL SELECT 'completed_ready',count(DISTINCT procurement_id)::text FROM document_processing_queue,b WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY' AND completed_at>=s AND completed_at<s+interval '1 day' AND upper(status) IN ('COMPLETED','SUCCESS') AND lower(coalesce(category_context->>'documents_ready_for_parsing','false')) IN ('true','t','1')
+    UNION ALL SELECT 'working',count(DISTINCT procurement_id)::text FROM q WHERE status IN ('PROCESSING','RUNNING','IN_PROGRESS') AND lease_expires_at>now() AND heartbeat_at>now()-interval '5 minutes'
+    UNION ALL SELECT 'waiting',count(DISTINCT procurement_id)::text FROM q WHERE status IN ('PENDING','QUEUED','RETRY') AND coalesce(next_attempt_at,now())<=now()
+    UNION ALL SELECT 'delayed',count(DISTINCT procurement_id)::text FROM q WHERE status IN ('PENDING','QUEUED','RETRY') AND next_attempt_at>now()
+    UNION ALL SELECT 'errors_today',count(DISTINCT q.procurement_id)::text FROM q,b WHERE status IN ('FAILED','ERROR','INVALID') AND coalesce(completed_at,started_at,created_at)>=s AND coalesce(completed_at,started_at,created_at)<s+interval '1 day'
+    UNION ALL SELECT 'errors_prior',count(DISTINCT q.procurement_id)::text FROM q,b WHERE status IN ('FAILED','ERROR','INVALID') AND coalesce(completed_at,started_at,created_at)<s
+    UNION ALL SELECT 'excluded_today',count(DISTINCT q.procurement_id)::text FROM q,b WHERE status IN ('NO_LINKS','SKIPPED_NOT_TARGET','EXCLUDED','REJECTED') AND created_at>=s AND created_at<s+interval '1 day'
+    UNION ALL SELECT 'parse_handoff',count(DISTINCT procurement_id)::text FROM document_processing_queue q,b WHERE pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND research_action='DOWNLOAD_ONLY' AND completed_at>=s AND completed_at<s+interval '1 day' AND upper(status) IN ('COMPLETED','SUCCESS') AND lower(coalesce(category_context->>'documents_ready_for_parsing','false')) IN ('true','t','1') AND NOT EXISTS(SELECT 1 FROM structured_estimate_rows r WHERE r.procurement_id=q.procurement_id)
+    """
+    d={r[0]:int(r[1]) for r in _psql("document_intelligence",doc_sql,18) if len(r)>1 and r[1].lstrip("-").isdigit()}
+    dl={"incoming":d.get("created"),"completed":d.get("completed_ready"),"law_split":None,"opening_balance":None,"working":d.get("working"),"waiting":d.get("waiting"),"delayed_retries":d.get("delayed"),"errors":d.get("errors_today"),"unresolved_prior_errors":d.get("errors_prior"),"excluded":d.get("excluded_today"),"hold":None,"source":"V2 DOWNLOAD_ONLY queue; created/completed timestamps; valid lease+heartbeat; MSK day"}
+    parse={"incoming":None,"completed":None,"law_split":None,"opening_balance":None,"working":None,"waiting":d.get("parse_handoff"),"errors":None,"excluded":None,"hold":None,"active":False,"source":"today's completed V2 jobs with ready=true and no structured_estimate_rows"}
+    inactive={k:{"incoming":None,"completed":None,"law_split":None,"opening_balance":None,"working":None,"waiting":None,"errors":None,"excluded":None,"hold":None,"active":False,"source":"inactive; no current operation source"} for k in ("category","normalization","crm")}
+    return {"date":datetime.now(TZ).date().isoformat(),"timezone":"Europe/Moscow","day_start":"00:00","day_end":"24:00","stages":{"sync":sync,"admission":admission,"primary":primary,"download":dl,"parse":parse,**inactive}}
+
 def _parse_stage_state(queue_state, parsed_rows, generation="", documents_ready_for_parsing=False):
     if parsed_rows > 0: return "DONE"
     if queue_state in ("COMPLETED","SUCCESS") and generation=="S13_V2_DOWNLOAD_ONLY" and documents_ready_for_parsing: return "WAITING"
@@ -580,7 +635,7 @@ def _merge_stage_records(*collections):
     return [merged[key] for key in sorted(merged)]
 
 def collect_metrics(force=False):
-    if not force and _CACHE["data"] is not None and time.monotonic()-_CACHE["at"]<300: return _CACHE["data"]
+    if not force and _CACHE["data"] is not None and _CACHE.get("msk_date")==datetime.now(TZ).date().isoformat() and time.monotonic()-_CACHE["at"]<300: return _CACHE["data"]
     try:
         rows=_psql("crm",CRM_SQL,20)
         ids=[int(r[0]) for r in rows]
@@ -636,6 +691,7 @@ def collect_metrics(force=False):
             elif r[7].upper() in ("FAILED","INVALID"): errors+=1
             else: waiting+=1
         data={"available":True,"captured_at":datetime.now(TZ).isoformat(timespec="seconds"),"source":"crm_procurements distinct canonical CRM IDs created today; current status snapshot","cohort":{"date":datetime.now(TZ).date().isoformat(),"unique":len(rows),"laws":laws},"stages":counts,"primary":{"medals":medal,"quality_gate":gate,"review":gate.get("REVIEW",0),"working":working,"waiting":waiting,"errors":errors,"retries":retries,"done":len(rows)-working-waiting-errors},"events":{"stages":events,"history_from":first,"cohort_snapshot_id":datetime.now(TZ).date().strftime("%Y%m%d")+"-"+__import__("hashlib").sha256(",".join(map(str,sorted(ids))).encode()).hexdigest()[:16],"older_history":"UNKNOWN_BEFORE_MONITOR_ACTIVATION"},"records":rows,"documents":docs}
+        data["daily_operations"]=_daily_operations()
         try:
             with sqlite3.connect("file:/var/lib/crm-system-health/history.sqlite3?mode=ro",uri=True,timeout=2) as hdb:
                 hdb.row_factory=sqlite3.Row
@@ -733,6 +789,6 @@ def collect_metrics(force=False):
             data["commission_buffer"] = _commission_snapshot()
         except Exception as e:
             data["commission_buffer"] = {"available":False,"error":type(e).__name__,"waiting_now":None,"opening_balance":None}
-        _CACHE.update({"at":time.monotonic(),"data":data}); return data
+        _CACHE.update({"at":time.monotonic(),"msk_date":datetime.now(TZ).date().isoformat(),"data":data}); return data
     except Exception as e:
         return {"available":False,"error":type(e).__name__}

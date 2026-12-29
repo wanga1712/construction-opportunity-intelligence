@@ -13,6 +13,20 @@ State: corrected runtime and kiosk read-model deployed; two exhausted download j
 - Existing queue recovery has no address-specific operation for these exhausted rows; the previously inspected bounded retry operation made no eligible change. The two jobs therefore remain listed for a supported targeted recovery path. No mass retry was issued.
 - No parser or category search was started. WIP-RECOVERY-01 remains DEFERRED.
 
+### WIP-9.4.5 — суточный диспетчерский мониторинг (2026-12-29)
+
+**State:** read-model uses operation timestamps and the Europe/Moscow day boundary. Daily throughput is shown separately from the live carryover queue; unavailable start-of-day and queue evidence remains UNKNOWN. The existing page geometry, hardware panel, commission buffer and S13 sleep schedule are preserved.
+
+- Stage 1 counts newly recorded CRM IDs by `crm_created_at`; updates to existing IDs use `source_updated_at` and are technical statistics. Current snapshot: 56 new IDs (44-ФЗ 46, 223-ФЗ 10); 84 existing IDs updated.
+- Stage 2 counts only today’s admission evaluations by `admission_evaluated_at`: 56 checked, 56 ELIGIBLE, 0 HOLD, 0 excluded/rejected, 0 waiting.
+- Stage 3 uses assessment `started_at/completed_at`: 54 started, 54 accepted today, 0 errors; medals GOLD 1, SILVER 29, BRONZE 6, WOOD 18. New IDs 489758, 489761 and 489763 have no accepted PRIMARY because the deployed selector requires the trading end date to be at least two days ahead. No qualification rerun was issued.
+- The accepted-PRIMARY dispatch check found 53 missing jobs and one existing FAILED job. The natural producer run created 53 jobs; the existing failure was not reset. No new AI call was made.
+- Stage 4 is restricted to `S13_V2_DOWNLOAD_ONLY` plus `DOWNLOAD_ONLY`; it separates today’s created/completed-ready IDs, valid-lease work, immediately runnable work, delayed retries, today’s errors, unresolved prior errors and policy exclusions. V5 remains the physical-file identity, not a queue generation.
+- Stage 5 handoff counts only today’s completed-ready V2 IDs without structured estimate rows. Stages 5–8 remain inactive/disabled as applicable; historical results are not counted as current throughput. No parser or category search was started.
+- Data sources are the authoritative CRM, admission, assessment and V2 queue operation timestamps in the deployed read-model. Sync errors are reported as sync-job statistics, not represented as CRM IDs. Fields without a reliable timestamp or current-queue source render UNKNOWN, never zero.
+- Targeted monitoring and PRIMARY producer tests passed 37/37 on the project venv. RECOVERY-01 remains DEFERRED.
+
+
 # Current WIP authority
 
 ### WIP-9.4.5 close-out  kiosk read-model and archive response validation (2026-12-28)

@@ -46,11 +46,38 @@ class MonitoringTests(unittest.TestCase):
     def test_kiosk_labels_historical_stages_inactive_and_keeps_download_medals(self):
         template=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13_kiosk_main.html").read_text()
         metrics_source=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13_kiosk_wip92_metrics.py").read_text()
-        self.assertIn("parse:'\\u041d\\u0415\\u0410\\u041a\\u0422\\u0418\\u0412\\u0415\\u041d'", template)
-        self.assertIn("i===2||i===3", template)
-        self.assertIn("\\u0418\\u0441\\u0442\\u043e\\u0440\\u0438\\u0447\\u0435\\u0441\\u043a\\u0438", template)
+        self.assertIn("key==='parse'", template)
+        self.assertIn("if(key==='primary')detail=", template)
+        self.assertIn("if(key==='download')detail=", template)
+        self.assertIn("Суточная производительность · 8 этапов", template)
+        self.assertNotIn("Накопительный контур · 8 этапов", template)
         self.assertNotIn(" ? ?????????", template)
         self.assertIn("if stage in ('primary','download'):", metrics_source)
+
+    def test_daily_operations_uses_source_timestamps_and_current_v2_queue(self):
+        crm_rows=[["sync.new","56"],["sync.law.44","46"],["sync.law.223","10"],
+                  ["sync.updated","84"],["admission.checked","56"],["admission.ELIGIBLE","56"],
+                  ["primary.started","54"],["primary.accepted","54"],["primary.error","0"],
+                  ["primary.new_without_accepted","3"],["primary.medal.GOLD","1"],
+                  ["primary.medal.SILVER","29"],["primary.medal.BRONZE","6"],
+                  ["primary.medal.WOOD","18"],["sync.error_jobs","0"]]
+        docs_rows=[["created","0"],["completed_ready","0"],["working","0"],
+                   ["waiting","0"],["delayed","0"],["errors_today","0"],
+                   ["errors_prior","46"],["excluded_today","0"],["parse_handoff","0"]]
+        with patch.object(metrics,"_psql",side_effect=[crm_rows,docs_rows]) as query:
+            got=metrics._daily_operations()
+        self.assertEqual(got["date"],datetime.now(TZ).date().isoformat())
+        self.assertEqual(got["stages"]["sync"]["source_updates_existing"],84)
+        self.assertEqual(got["stages"]["primary"]["medals_today"],
+                         {"GOLD":1,"SILVER":29,"BRONZE":6,"WOOD":18})
+        crm_sql=query.call_args_list[0].args[1]
+        doc_sql=query.call_args_list[1].args[1]
+        self.assertIn("source_updated_at",crm_sql)
+        self.assertNotIn("crm_updated_at",crm_sql)
+        self.assertIn("accepted_today AS (SELECT DISTINCT ON (procurement_id)",crm_sql)
+        self.assertIn("ORDER BY procurement_id,created_at DESC,id DESC",doc_sql)
+        self.assertIn("COUNT(DISTINCT PROCUREMENT_ID)",doc_sql.upper())
+        self.assertNotIn("_event_journal",crm_sql+doc_sql)
 
     def test_download_only_completion_waits_for_parser(self):
         self.assertEqual(_parse_stage_state("COMPLETED",0,"S13_V2_DOWNLOAD_ONLY",True),"WAITING")
@@ -117,13 +144,15 @@ class MonitoringTests(unittest.TestCase):
         html=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13_kiosk_main.html").read_text(encoding="utf-8")
         metrics_source=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13_kiosk_wip92_metrics.py").read_text(encoding="utf-8")
         self.assertIn("z.monitoring?.stages", html)
-        self.assertIn("last_successful_poll_at", html)
+        self.assertIn("freshness:z.monitoring?.stages", html)
         self.assertIn("cohortDate", html)
-        self.assertIn("worksets:z.stage_worksets", html)
+        self.assertIn("dailyOperations:z.daily_operations?.stages||{}", html)
+        self.assertIn("Суточная производительность · 8 этапов", html)
+        self.assertIn("source_updates_existing", html)
         self.assertIn("pipeline_generation", metrics_source)
         self.assertIn("S13_V2_DOWNLOAD_ONLY", metrics_source)
         self.assertNotIn("stageRows[4]", html)
-        self.assertIn("Опрос: '+freshText", html)
+        self.assertIn("freshness:z.monitoring?.stages", html)
 
     def test_analytics_timer_keeps_full_snapshot_slots_and_15m_discovery(self):
         unit=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13-kiosk-analytics-refresh.timer").read_text(encoding="utf-8")
