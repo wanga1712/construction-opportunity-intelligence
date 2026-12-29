@@ -5,7 +5,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
-from urllib.parse import parse_qs, unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 import requests
 
@@ -112,28 +112,9 @@ class HttpFileClient:
         **kwargs,
     ):
         """All HTTP hops are guarded at HTTPAdapter.send, including redirects."""
-        transport_url = self._public_filestore_transport_url(url)
         from .http_start_boundary import request_context
         with request_context(request_type, eis_url or url):
-            return self.session.request(method, transport_url, **kwargs)
-
-    @staticmethod
-    def _public_filestore_transport_url(url: str) -> str:
-        """Route internal EIS filestore hosts through their public host at HTTP only."""
-        parts = urlsplit(url)
-        if (
-            parts.hostname != "int.zakupki.gov.ru"
-            or "/filestore/public/" not in parts.path.lower()
-            or parts.username is not None
-            or parts.password is not None
-        ):
-            return url
-
-        default_port = 443 if parts.scheme.lower() == "https" else 80
-        if parts.port is not None and parts.port != default_port:
-            return url
-
-        return urlunsplit(parts._replace(netloc="zakupki.gov.ru"))
+            return self.session.request(method, url, **kwargs)
 
     def request_head(self, url: str, request_type: str = "HEAD", **kwargs):
         return self._request("HEAD", url, request_type=request_type, **kwargs)

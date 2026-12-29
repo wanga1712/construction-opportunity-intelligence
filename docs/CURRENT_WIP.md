@@ -262,3 +262,15 @@ A/B accepted; backup exists and four restored table data fingerprints/counts/ran
 ## Later recovery order (not authorized now)
 
 Stage 4 download → stage 5 parsing/content extraction → structuring/normalization → commercial object/card projection. Mandatory category search is excluded. Preserve historical category data. No subsequent stage is authorized by this WIP.
+
+
+## WIP-9.4.6 — Восстановление штатного скачивания
+
+STATUS: BLOCKED — сетевой запрос штатным клиентом не состоялся.
+
+- В HttpFileClient._request() удалено преобразование int.zakupki.gov.ru → zakupki.gov.ru; исходный URL передаётся session.request() без изменений. Общий HTTP request gate и transport boundary сохранены.
+- Добавлен регрессионный тест test_internal_filestore_source_url_is_sent_unchanged. Целевой набор ранее прошёл 29/29.
+- Изменённый модуль развёрнут по штатному hash-pinned helper; canonical и runtime SHA-256: f6f2ab6f888322d931e4c1ed4a942a5a9517c84c22e3e64a150cbb8a5a89dd53. /opt/tender_documents_research является симлинком на фактически импортируемый /opt/CRM_Streamlit/tender_documents_research.
+- Один DOWNLOAD_ONLY consumer активен и простаивает; остальные четыре остановлены. На 2026-12-29 в S13_V2_DOWNLOAD_ONLY: 51 FAILED и 2 NO_LINKS; новых PENDING/PROCESSING нет. Повторы не запускались.
+- Фактический DSN EIS guard из окружения consumer не проходит аутентификацию: fe_sendauth: no password supplied. В окружении процесса отсутствуют S13_DOCUMENT_DB_USER и S13_DOCUMENT_DB_PASSWORD. Gate fail-closed, поэтому контрольный HTTP-запрос не был отправлен и сравнение параллелизма 1/2/5 не выполнялось.
+- Документированный PostgreSQL admin route для document_intelligence ограничен read-only; он не разрешает обходить или менять writer-аутентификацию. Требуется штатная конфигурация доступа существующей worker-роли, без выдачи новых прав и без публикации credentials. До её восстановления не повторять FAILED-задачи.

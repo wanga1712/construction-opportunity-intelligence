@@ -56,7 +56,7 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
                 logical_member_path=extractor.original_member_path(path)) for path in extracted}
             self.assertEqual(len(child_keys), 2)
 
-    def test_internal_filestore_transport_rewrite_preserves_v5_identity(self):
+    def test_internal_filestore_source_url_is_sent_unchanged(self):
         from tender_documents_research.document_processor.documentation_links_loader import (
             SourceLinksRepository,
         )
@@ -71,11 +71,6 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
         source_identity = (source_document_id, physical_key)
 
         client = HttpFileClient(None, None, Mock())
-        transport_url = client._public_filestore_transport_url(source_url)
-        transport_key = SourceLinksRepository.v5_physical_key(
-            "links_documentation_44_fz", source_document_id, transport_url
-        )
-        self.assertNotEqual(physical_key, transport_key)
         response = object()
         client.session.request = Mock(return_value=response)
         with patch(
@@ -86,7 +81,7 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
         self.assertIs(actual, response)
         client.session.request.assert_called_once_with(
             "GET",
-            "https://zakupki.gov.ru/filestore/public/contract-v1/files/uid/document.pdf",
+            source_url,
             stream=True,
         )
         request_context.assert_called_once_with("DOWNLOAD", source_url)
