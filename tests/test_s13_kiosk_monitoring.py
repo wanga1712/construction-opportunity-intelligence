@@ -15,6 +15,18 @@ from s13_kiosk_wip92_metrics import _event_kind, _parse_stage_state
 TZ=ZoneInfo("Europe/Moscow")
 
 class MonitoringTests(unittest.TestCase):
+    def test_post_baseline_sync_ids_join_without_admission_filter(self):
+        from unittest.mock import patch
+        baseline = "2026-12-28T21:15:06+03:00"
+        with patch.object(metrics, "_psql", return_value=[["489709"], ["489710"]]) as query:
+            self.assertEqual(metrics._post_baseline_sync_ids(baseline), {489709, 489710})
+            sql = query.call_args.args[1]
+            self.assertIn("crm_created_at >", sql)
+            self.assertNotIn("admission", sql.lower())
+        with patch.object(metrics, "_psql") as query:
+            self.assertEqual(metrics._post_baseline_sync_ids(None), set())
+            query.assert_not_called()
+
     def test_accumulated_stage_counts_keep_units_and_do_not_infer_category_or_product(self):
         inv={"crm":{"total":31674},"sources":{
           "admission":[{"state":"ELIGIBLE","unique_crm_ids":31674}],

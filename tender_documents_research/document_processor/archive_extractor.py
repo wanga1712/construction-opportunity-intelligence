@@ -1,4 +1,5 @@
 import hashlib
+import shutil
 import subprocess
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -12,6 +13,34 @@ class ArchiveExtractor:
     """
     def __init__(self, logger):
         self.logger = logger
+        self._logical_member_paths = {}
+
+    @staticmethod
+    def _bounded_component(component: str, max_bytes: int = 220) -> str:
+        encoded=component.encode("utf-8")
+        if len(encoded) <= max_bytes:
+            return component
+        suffix=Path(component).suffix
+        if len(suffix.encode("utf-8",errors="ignore")) > 24:
+            suffix=""
+        stem=component[:-len(suffix)] if suffix else component
+        digest=hashlib.sha256(encoded).hexdigest()[:20]
+        budget=max_bytes-len(suffix.encode("utf-8"))-len(digest)-1
+        kept=[]
+        used=0
+        for char in stem:
+            size=len(char.encode("utf-8"))
+            if used+size > budget:
+                break
+            kept.append(char)
+            used+=size
+        return "".join(kept)+"~"+digest+suffix
+
+    def original_member_path(self, path: Path) -> str:
+        return self._logical_member_paths.get(Path(path).resolve(), Path(path).name)
+
+    def original_member_name(self, path: Path) -> str:
+        return self.original_member_path(path).rsplit("/",1)[-1]
 
     def _sanitize_name(self, name: str) -> str:
         """
@@ -147,12 +176,9 @@ class ArchiveExtractor:
         # Do not delete the canonical durable source archive here.
         return extracted
 
-    def _extract_isolated(self, archive_path: Path, dest_dir: Path, depth: int) -> List[Path]:
-        """Strict stage-4 extraction: namespace every inner archive separately.
-
-        Never silently accept a partial ZIP or duplicate member path. Native
-        GSFX files are ordinary leaf documents, not generic ZIP archives.
-        """
+    def _extract_isolated(self, archive_path: Path, dest_dir: Path, depth: int,
+                          logical_prefix: str = "") -> List[Path]:
+        """Strict stage-4 extraction with bounded physical names and source identity."""
         if depth > 3:
             raise ValueError(f"archive nesting limit exceeded: {archive_path}")
         member_dir = dest_dir / "members"
@@ -160,6 +186,7 @@ class ArchiveExtractor:
         if self._is_zip(archive_path):
             raw = []
             names = set()
+            physical_targets = {}
             with zipfile.ZipFile(archive_path) as zf:
                 for member in zf.infolist():
                     name = PurePosixPath(member.filename)
@@ -170,29 +197,40 @@ class ArchiveExtractor:
                     if normalized in names:
                         raise ValueError(f"duplicate ZIP member: {member.filename}")
                     names.add(normalized)
-                    target = member_dir / normalized
-                    target.resolve().relative_to(member_dir.resolve())
-                    path = Path(zf.extract(member, path=member_dir))
-                    if not member.is_dir():
-                        if not path.is_file():
-                            raise ValueError(f"missing ZIP member: {member.filename}")
-                        raw.append(path)
+                    physical_relative="/".join(self._bounded_component(part) for part in name.parts)
+                    prior_name=physical_targets.get(physical_relative)
+                    if prior_name is not None and prior_name != normalized:
+                        raise ValueError(f"bounded ZIP member path collision: {prior_name} / {normalized}")
+                    physical_targets[physical_relative]=normalized
+                    path=member_dir.joinpath(*physical_relative.split("/"))
+                    path.resolve().relative_to(member_dir.resolve())
+                    if member.is_dir():
+                        path.mkdir(parents=True,exist_ok=True)
+                        continue
+                    path.parent.mkdir(parents=True,exist_ok=True)
+                    with zf.open(member,"r") as src, path.open("wb") as dst:
+                        shutil.copyfileobj(src,dst)
+                    if not path.is_file():
+                        raise ValueError(f"missing ZIP member: {member.filename}")
+                    logical=(logical_prefix+"!" if logical_prefix else "")+normalized
+                    self._logical_member_paths[path.resolve()]=logical
+                    raw.append(path)
         elif self._is_rar_entry_point(archive_path):
-            # V5 extracts into a source-isolated member directory. Reuse its
-            # complete contents on a successful idempotent retry.
             raw = self._extract_rar_and_collect(archive_path, member_dir, include_existing=True)
+            for path in raw:
+                rel=path.relative_to(member_dir).as_posix()
+                self._logical_member_paths.setdefault(path.resolve(),(logical_prefix+"!" if logical_prefix else "")+rel)
         else:
             return [archive_path]
         if not raw:
             raise ValueError(f"empty or failed archive extraction: {archive_path}")
-
         result = []
         for path in raw:
             if self.is_archive(path):
-                relative = path.relative_to(member_dir).as_posix()
+                relative = self.original_member_path(path)
                 token = hashlib.sha256(relative.encode("utf-8")).hexdigest()
                 result.extend(self._extract_isolated(
-                    path, dest_dir / "nested" / token, depth + 1))
+                    path, dest_dir / "nested" / token, depth + 1, logical_prefix=relative))
             else:
                 result.append(path)
         return result

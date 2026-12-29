@@ -367,6 +367,29 @@ def _recovery_ids():
     except Exception as exc:
         raise RuntimeError("RECOVERY-01 membership could not be excluded") from exc
 
+def _main_pipeline_baseline():
+    """Return the durable launch observation for the main workset, if present."""
+    try:
+        with sqlite3.connect(EVENT_DB, timeout=3) as db:
+            row=db.execute(
+                "SELECT min(observed_at) FROM stage_observation_snapshot WHERE scope='main_pipeline'"
+            ).fetchone()
+        return row[0] if row and row[0] else None
+    except sqlite3.Error:
+        return None
+
+def _post_baseline_sync_ids(baseline):
+    """New CRM rows created by S7-to-S13 sync after the main-workset baseline.
+
+    crm_created_at is assigned by the existing CRM insert path. Admission is
+    intentionally absent here: every new synchronized procurement joins stage 1.
+    """
+    if not baseline:
+        return set()
+    safe_baseline=str(baseline).replace("'","''")
+    rows=_psql("crm",f"SELECT id FROM crm_procurements WHERE crm_created_at > '{safe_baseline}'::timestamptz",20)
+    return {int(row[0]) for row in rows if row and str(row[0]).isdigit()}
+
 def _pipeline_records(existing_ids=(),include_selector=True):
     """Build the cumulative first-four-stage set from canonical CRM IDs and runtime evidence only."""
     prior=_prior_main_pipeline_states()
@@ -397,7 +420,8 @@ def _pipeline_records(existing_ids=(),include_selector=True):
     prior_ids=set(prior)
     extra_ids={int(x) for x in existing_ids if str(x).isdigit()}
     recovery=_recovery_ids()
-    pipeline_ids=(accepted_ids|set(selector_states)|prior_ids|extra_ids)-recovery
+    sync_arrival_ids=_post_baseline_sync_ids(_main_pipeline_baseline())
+    pipeline_ids=(accepted_ids|set(selector_states)|prior_ids|extra_ids|sync_arrival_ids)-recovery
     if not pipeline_ids:
         return [],accepted_medals,accepted_history_count
     id_list=','.join(str(x) for x in sorted(pipeline_ids))

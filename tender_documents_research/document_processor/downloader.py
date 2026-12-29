@@ -274,9 +274,10 @@ class Downloader:
         return result
 
     @staticmethod
-    def _child_url_hash(parent_url_hash: str, child_path: Path, task_dir: Path) -> str:
+    def _child_url_hash(parent_url_hash: str, child_path: Path, task_dir: Path,
+                        logical_member_path: Optional[str] = None) -> str:
         """Give extracted members stable identities without pretending they have URLs."""
-        relative = child_path.relative_to(task_dir).as_posix()
+        relative = logical_member_path or child_path.relative_to(task_dir).as_posix()
         material = f"{parent_url_hash}\0{relative}".encode("utf-8")
         return hashlib.sha256(material).hexdigest()
 
@@ -405,18 +406,21 @@ class Downloader:
                         )
                         # Записываем mapping для каждого распакованного из архива файла
                         for child in extracted:
-                            child_hash = self._child_url_hash(u_hash, child, task_dir)
+                            logical_member_path = self.archive_extractor.original_member_path(child)
+                            logical_member_name = self.archive_extractor.original_member_name(child)
+                            child_hash = self._child_url_hash(
+                                u_hash, child, task_dir, logical_member_path=logical_member_path)
                             child_physical_key = hashlib.sha256(
                                 f"{phys_key or u_hash}\0{child_hash}".encode("utf-8")).hexdigest()
                             child_id = self.state_repo.ensure_download_file(
-                                task_id, tender_id, table_source, url=parent_url, url_hash=child_hash, file_name=child.name,
+                                task_id, tender_id, table_source, url=parent_url, url_hash=child_hash, file_name=logical_member_name,
                                 source_id=resolved_source_id,
                                 canonical_source_document_id=None,
                                 physical_download_key=child_physical_key
                             )
                             child_identity = {"file_id": child_id} if strict_identity else {}
                             self.state_repo.finalize_download_status(
-                                tender_id, table_source, child.name, child_hash, True, None, local_path=child,
+                                tender_id, table_source, logical_member_name, child_hash, True, None, local_path=child,
                                 **child_identity
                             )
                 else:

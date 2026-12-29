@@ -32,6 +32,30 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
                     contract_number="C-19", pipeline_generation=PIPELINE_DOWNLOAD_ONLY,
                     research_action="DOWNLOAD_ONLY", claim_token="claim-71")
 
+    def test_v5_zip_bounds_physical_name_and_preserves_logical_identity(self):
+        import zipfile
+        from tender_documents_research.document_processor.archive_extractor import ArchiveExtractor
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive_path = root / "source.zip"
+            long_a = "x" * 260 + "A.pdf"
+            long_b = "x" * 260 + "B.pdf"
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                archive.writestr(long_a, b"a")
+                archive.writestr(long_b, b"b")
+            extractor = ArchiveExtractor(Mock())
+            extracted = extractor.extract_recursive(archive_path, root / "out", isolate_nested=True)
+            self.assertEqual(len(extracted), 2)
+            names = [path.name for path in extracted]
+            self.assertEqual(len(set(names)), 2)
+            self.assertTrue(all(len(name.encode("utf-8")) <= 220 for name in names))
+            logical = [extractor.original_member_name(path) for path in extracted]
+            self.assertEqual(set(logical), {long_a, long_b})
+            from tender_documents_research.document_processor.downloader import Downloader
+            child_keys = {Downloader._child_url_hash("parent", path, root,
+                logical_member_path=extractor.original_member_path(path)) for path in extracted}
+            self.assertEqual(len(child_keys), 2)
+
     def test_internal_filestore_transport_rewrite_preserves_v5_identity(self):
         from tender_documents_research.document_processor.documentation_links_loader import (
             SourceLinksRepository,

@@ -12,15 +12,21 @@ def sha(data): return hashlib.sha256(data).hexdigest()
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['apply', 'rollback'])
+    parser.add_argument('--backup-dir', default=str(BACKUP),
+                        help='Existing helper transaction directory under /data/tender-documents')
     args = parser.parse_args()
+    backup = Path(args.backup_dir).resolve()
+    approved_root = Path('/data/tender-documents').resolve()
+    if approved_root not in backup.parents:
+        raise SystemExit('backup directory must remain under /data/tender-documents')
     for name in ('WIP','WIP.md','docs/WIP','docs/WIP.md'):
         p = ROOT/name
         if p.exists() and 'STOP' in map(str.strip,p.read_text().splitlines()): raise SystemExit('STOP')
-    snapshot = json.loads((BACKUP/'consumers-before.json').read_text())
+    snapshot = json.loads((backup/'consumers-before.json').read_text())
     for unit in snapshot:
         state = subprocess.run(['systemctl','is-active',unit],capture_output=True,text=True).stdout.strip()
         assert state == 'inactive', (unit,state)
-    manifest = json.loads((BACKUP/'manifest.json').read_text())
+    manifest = json.loads((backup/'manifest.json').read_text())
     for name, m in manifest.items():
         target = RUNTIME/name
         expected = m['before'] if args.action == 'apply' else m['after']
@@ -30,7 +36,7 @@ def main():
         if args.action == 'rollback' and not m['existed']:
             target.unlink()
             continue
-        data = (BACKUP/(name+('.candidate' if args.action == 'apply' else '.original'))).read_bytes()
+        data = (backup/(name+('.candidate' if args.action == 'apply' else '.original'))).read_bytes()
         assert sha(data) == m['after' if args.action == 'apply' else 'before']
         temporary = target.with_name(name+'.wip84-staging')
         with temporary.open('xb') as f:
@@ -38,6 +44,6 @@ def main():
         os.chmod(temporary,m['mode']); os.chown(temporary,m['uid'],m['gid'])
         os.replace(temporary,target)
     result = {name:sha((RUNTIME/name).read_bytes()) for name in manifest if (RUNTIME/name).exists()}
-    (BACKUP/(args.action+'-result.json')).write_text(json.dumps(result,indent=2)+'\n')
+    (backup/(args.action+'-result.json')).write_text(json.dumps(result,indent=2)+'\n')
     print(json.dumps(result))
 if __name__ == '__main__': main()
