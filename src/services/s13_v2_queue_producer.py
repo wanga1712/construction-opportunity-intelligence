@@ -155,7 +155,7 @@ class S13V2QueueProducer:
                             WHERE id=%s AND procurement_id=%s
                               AND canonical_source_document_id=%s
                               AND physical_download_key=%s AND pipeline_generation=%s
-                              AND download_status='COMPLETED' AND local_path IS NOT NULL
+                              AND download_status IN ('COMPLETED','FAILED') AND local_path IS NOT NULL
                               AND local_deleted_at IS NULL AND file_size_bytes>0""",
                             (retained["file_id"],procurement_id,retained["source_document_id"],
                              retained["physical_download_key"],retained["pipeline_generation"]))

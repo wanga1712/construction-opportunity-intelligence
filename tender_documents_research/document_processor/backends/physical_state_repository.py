@@ -74,7 +74,7 @@ class PhysicalDownloadStateRepository(S13V2StateRepository):
                               EXISTS (SELECT 1 FROM document_files other
                                       WHERE other.local_path=f.local_path AND other.id<>f.id
                                         AND f.local_path IS NOT NULL),
-                              f.canonical_source_document_id
+                              f.canonical_source_document_id, f.url_hash
                        FROM document_files f
                        WHERE f.id=%s AND f.procurement_id=%s AND f.pipeline_generation=%s""",
                     identity)
@@ -124,6 +124,24 @@ class PhysicalDownloadStateRepository(S13V2StateRepository):
             ("COMPLETED" if success else "FAILED", error_message,
              str(local_path) if local_path else None, size, success,
              *self._identity(procurement_id, file_id)))
+
+    def promote_verified_existing(self, procurement_id, file_name, *, local_path, file_id,
+                                  canonical_source_document_id, physical_download_key,
+                                  url_hash, expected_local_path):
+        """Promote a verified artifact only if its registered V5 identity is unchanged."""
+        from pathlib import Path
+        path = Path(local_path)
+        if not path.is_file() or path.stat().st_size <= 0:
+            raise PhysicalIdentityConflict("verified retained file is missing or empty")
+        self._write_one(
+            """UPDATE document_files SET download_status='COMPLETED', local_path=%s,
+                      file_size_bytes=%s, downloaded_at=COALESCE(downloaded_at,NOW())
+               WHERE id=%s AND procurement_id=%s AND pipeline_generation=%s
+                 AND canonical_source_document_id=%s AND physical_download_key=%s
+                 AND url_hash=%s AND local_path=%s AND local_deleted_at IS NULL
+                 AND download_status IN ('FAILED','COMPLETED')""",
+            (str(path), path.stat().st_size, file_id, procurement_id, self.pipeline_generation,
+             canonical_source_document_id, physical_download_key, url_hash, expected_local_path))
 
     def record_download_attempt(self, queue_id, procurement_id, source_url, url_hash,
                                 attempt_number, result, error_class=None, http_status=None,

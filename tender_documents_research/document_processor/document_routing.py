@@ -218,7 +218,8 @@ class DocumentRouter:
                 prioritized = dense + [item for item in prioritized if item not in dense]
         return prioritized[:limit] if limit and limit > 0 else prioritized
 
-    def select_target_links(self, links: list[Any], context: RoutingContext, *, recovery=None):
+    def select_target_links(self, links: list[Any], context: RoutingContext, *, recovery=None,
+                            include_retained: bool = False):
         """Return selected link tuples and an auditable pre-download plan.
 
         Preserve all positively identified documents, not merely top N.
@@ -341,10 +342,12 @@ class DocumentRouter:
         if recovery is not None:
             # The approved manifest is authoritative for acquisition scope.
             # Pass ALL source-eligible links, not only the name-selected subset.
-            return self.select_recovery_links([row["link"] for row in rows], plan, recovery)
+            return self.select_recovery_links([row["link"] for row in rows], plan, recovery,
+                                              include_retained=include_retained)
         return selected, plan
 
-    def select_recovery_links(self, eligible: list[Any], selection: dict, recovery: dict):
+    def select_recovery_links(self, eligible: list[Any], selection: dict, recovery: dict,
+                              *, include_retained: bool = False):
         """Select exact approved V5 identities from the source-eligible population.
 
         Only NO_TARGET_NAME_SIGNAL may be overridden. Unsupported archive
@@ -354,31 +357,36 @@ class DocumentRouter:
         recovery = normalize_stage4_recovery(recovery)
         wanted = {(x["source_document_id"], x["physical_download_key"])
                   for x in recovery["acquire"]}
+        retained = {(x["source_document_id"], x["physical_download_key"]): x
+                    for x in recovery["retain"]}
+        scoped = wanted | set(retained)
         found = {}
         rar_groups = {}
         for item in eligible:
             if len(item) < 4:
                 raise ValueError("live target selection lacks source identity")
             pair = (item[2], item[3])
-            if pair in wanted:
+            if pair in scoped:
                 if pair in found:
                     raise ValueError("ambiguous recovery source identity")
                 found[pair] = item
             group, entry = _archive_group(str(item[1] or ""))
             if group and group.startswith("rar"):
                 rar_groups.setdefault(group, []).append((pair, entry, str(item[1] or "").lower()))
-        if set(found) != wanted:
+        if set(found) != scoped:
             raise ValueError("approved recovery identity missing from current eligible source links")
         for members in rar_groups.values():
-            if any(pair in wanted for pair, _, _ in members):
+            if any(pair in scoped for pair, _, _ in members):
                 # Same-name standalone .rar documents are separate physical sources.
                 # V5 identity and storage isolate them. A numbered .rNN companion is
                 # required before treating same-stem files as one multipart set.
                 names = [name for _, _, name in members]
                 has_numbered_volume = any(re.search(r"\.r\d\d$", name) for name in names)
-                if not has_numbered_volume and all(name.endswith(".rar") for name in names):
+                has_part_volume = any(re.search(r"\.part\d+\.rar$", name) for name in names)
+                if (not has_numbered_volume and not has_part_volume
+                        and all(name.endswith(".rar") for name in names)):
                     continue
-                if (not all(pair in wanted for pair, _, _ in members)
+                if (not all(pair in scoped for pair, _, _ in members)
                         or sum(entry for _, entry, _ in members) != 1
                         or len(set(names)) != len(members)):
                     raise ValueError("recovery RAR set is split or ambiguous")
@@ -395,25 +403,33 @@ class DocumentRouter:
         for decision in selection["decisions"]:
             item = dict(decision)
             pair = (item["source_document_id"], item["physical_download_key"])
-            if pair in wanted:
+            if pair in scoped:
                 if pair in proven:
                     raise ValueError("duplicate recovery selection evidence")
                 if item["decision"] != "SELECTED" and item["reason"] != "NO_TARGET_NAME_SIGNAL":
                     raise ValueError("approved recovery source blocked by non-name selection rule")
                 item["original_decision"] = item["decision"]
                 item["original_reason"] = item["reason"]
-                item.update(decision="SELECTED", reason="APPROVED_EXACT_RECOVERY")
+                item.update(decision="SELECTED", reason=("APPROVED_EXACT_RECOVERY_REUSE"
+                    if pair in retained else "APPROVED_EXACT_RECOVERY"))
                 proven.add(pair)
             else:
                 item.update(decision="DEFERRED", reason="OUTSIDE_APPROVED_RECOVERY")
             decisions.append(item)
-        if proven != wanted:
+        if proven != scoped:
             raise ValueError("recovery selection evidence incomplete")
         result = dict(selection, selection_scope="EXACT_SUPPLEMENTAL_RECOVERY",
                       selected_link_count=len(found),
                       deferred_link_count=selection["eligible_link_count"] - len(found),
                       review_required=False, stage4_recovery=recovery, decisions=decisions)
-        return [item for item in eligible if (item[2], item[3]) in wanted], result
+        acquired = [item for item in eligible if (item[2], item[3]) in wanted]
+        if include_retained:
+            retained_links = [dict(retained[(item[2], item[3])], link=item)
+                              for item in eligible if (item[2], item[3]) in retained]
+            return acquired, result, retained_links
+        if retained:
+            raise ValueError("retained recovery artifacts require include_retained=True")
+        return acquired, result
 
     def _score_name(self, mode: str, raw_name: str) -> int:
         name = _target_name(raw_name)

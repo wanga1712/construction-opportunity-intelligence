@@ -102,10 +102,11 @@ class TaskPipeline:
             raise RuntimeError('supplemental acquisition requires live claim persistence')
         if download_plan_callback is not None:
             if recovery is not None:
-                links, plan = self.downloader.plan_target_download(
-                    contract_reg_number, table_source, recovery=recovery)
+                links, plan, retained_artifacts = self.downloader.plan_target_download(
+                    contract_reg_number, table_source, recovery=recovery, include_retained=True)
             else:
                 links, plan = self.downloader.plan_target_download(contract_reg_number, table_source)
+                retained_artifacts = []
             # Persist the exact selection under the live claim BEFORE any HTTP.
             download_plan_callback(plan)
             if not links and plan['eligible_link_count']:
@@ -131,6 +132,7 @@ class TaskPipeline:
             table_source=table_source,
             procurement_id=procurement_id,
             source_id=source_id,
+            retained_artifacts=retained_artifacts if recovery is not None else None,
         )
         self.logger.info(f"[{task_id}] Скачано файлов для обработки: {len(batch.files)}")
         return batch

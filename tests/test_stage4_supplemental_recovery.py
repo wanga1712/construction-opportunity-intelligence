@@ -147,5 +147,34 @@ class SupplementalSelectionTests(unittest.TestCase):
         self.assertFalse(any("UPDATE document_processing_queue" in call.args[0] for call in cur.execute.call_args_list))
 
 
+    def test_retained_failed_v5_file_is_in_exact_scope_beside_missing_rar_volume(self):
+        router = DocumentRouter()
+        retained = dict(file_id=9001, source_document_id=101, physical_download_key=A,
+                        pipeline_generation="S13_V5_PHYSICAL_IDENTITY", sha256=SHA)
+        recovery = plan((102, B))
+        recovery["retain"] = [retained]
+        links = [
+            ("https://fixture/part1", "bundle.part1.rar", 101, A),
+            ("https://fixture/part2", "bundle.part2.rar", 102, B),
+        ]
+        acquire, meta, reusable = router.select_target_links(
+            links, RoutingContext(), recovery=recovery, include_retained=True)
+        self.assertEqual([x[2] for x in acquire], [102])
+        self.assertEqual([x["link"][2] for x in reusable], [101])
+        self.assertEqual(meta["selected_link_count"], 2)
+        self.assertEqual(meta["deferred_link_count"], 0)
+        with self.assertRaises(ValueError):
+            router.select_target_links(links, RoutingContext(), recovery=recovery)
+
+    def test_recovery_rar_group_uses_retained_and_acquired_volumes_together(self):
+        from pathlib import Path
+        from tender_documents_research.document_processor.downloader import Downloader
+        entry = Path("/tmp/retained/bundle.part1.rar")
+        missing = Path("/tmp/new/bundle.part2.rar")
+        groups = Downloader._verified_recovery_multipart_rar_groups([entry, missing])
+        self.assertEqual(groups[entry], [entry, missing])
+
+
+
 if __name__ == "__main__":
     unittest.main()

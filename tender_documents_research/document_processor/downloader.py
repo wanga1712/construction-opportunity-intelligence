@@ -184,7 +184,8 @@ class Downloader:
         )
         return prioritized
 
-    def plan_target_download(self, contract_reg_number: str, table_source: str, *, recovery=None):
+    def plan_target_download(self, contract_reg_number: str, table_source: str, *, recovery=None,
+                             include_retained: bool = False):
         """Read-only plan using the same resolver, skip list and router as stage 4."""
         links = self.get_links(contract_reg_number, table_source)
         context = self._load_routing_context(contract_reg_number, table_source)
@@ -192,7 +193,8 @@ class Downloader:
             if (getattr(self.state_repo, 'pipeline_generation', None) != 'S13_V5_PHYSICAL_IDENTITY'
                     or getattr(self.state_repo, 'strict_download_identity', False) is not True):
                 raise RuntimeError('supplemental acquisition requires strict V5 storage')
-            return self.document_router.select_target_links(links, context, recovery=recovery)
+            return self.document_router.select_target_links(links, context, recovery=recovery,
+                                                              include_retained=include_retained)
         return self.document_router.select_target_links(links, context)
 
     def _load_routing_context(self, contract_reg_number: str, table_source: str) -> RoutingContext:
@@ -294,6 +296,7 @@ class Downloader:
         table_source: Optional[str] = None,
         procurement_id: Optional[int] = None,
         source_id: Optional[int] = None,
+        retained_artifacts: Optional[List[dict]] = None,
     ) -> DownloadBatchResult:
         task_dir = self.base_dir / str(task_id)
         task_dir.mkdir(parents=True, exist_ok=True)
@@ -307,6 +310,7 @@ class Downloader:
 
         raw_files: List[Path] = []
         failures: List[DownloadFailure] = []
+        retained_by_path = {}
         remote_dir, safe_prefix = self.yandex_client.build_remote_dir_and_prefix(registry_type, contract_number, None)
 
         resolved_source_id: Optional[int] = source_id
@@ -362,10 +366,38 @@ class Downloader:
         # Этап 2: каждый архив распаковывается в собственный каталог вложений.
         files: List[Path] = []
         extracted_paths: List[Path] = []
+        for retained in retained_artifacts or []:
+            link = retained["link"]
+            url, name, source_doc_id, physical_key = link[:4]
+            file_id = retained["file_id"]
+            url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
+            status_row = self.state_repo.get_file_status(
+                tender_id, table_source, str(name or ""), url_hash,
+                physical_key, source_doc_id, file_id=file_id)
+            if (retained.get("pipeline_generation") != getattr(self.state_repo, "pipeline_generation", None)
+                    or status_row[0] not in ("FAILED", "COMPLETED")
+                    or status_row[2] != physical_key or status_row[3] is not False
+                    or status_row[4] != source_doc_id or len(status_row) < 6
+                    or status_row[5] != url_hash):
+                raise RuntimeError("retained V5 identity/status no longer matches approved manifest")
+            retained_path = Path(status_row[1] or "")
+            if not self._is_reusable_local_path(retained_path):
+                raise RuntimeError("retained V5 artifact path or content is not reusable")
+            digest = hashlib.sha256()
+            with retained_path.open("rb") as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(block)
+            if digest.hexdigest() != retained["sha256"]:
+                raise RuntimeError("retained V5 artifact checksum mismatch")
+            raw_files.append(retained_path)
+            file_identity_map[str(retained_path)] = (source_doc_id, physical_key, url_hash, url)
+            retained_by_path[retained_path] = {**retained, "expected_local_path": str(retained_path)}
+
         # Separate source IDs retain separate V5 paths. For duplicate multipart
         # RAR sets, expose checksum-proven identical volumes to each extraction
         # in a temporary directory instead of merging source files.
         verified_rar_groups = self._verified_duplicate_multipart_rar_groups(raw_files)
+        recovery_rar_groups = self._verified_recovery_multipart_rar_groups(raw_files)
         for f in raw_files:
             canonical_id, phys_key, u_hash, parent_url = file_identity_map.get(str(f), (None, None, None, None))
             parent_identity = {}
@@ -381,7 +413,7 @@ class Downloader:
                 extraction_source = f
                 temporary_group = None
                 try:
-                    companions = verified_rar_groups.get(f)
+                    companions = recovery_rar_groups.get(f) or verified_rar_groups.get(f)
                     if companions:
                         temporary_group = tempfile.TemporaryDirectory(prefix=".rar-verified-", dir=str(f.parent))
                         group_dir = Path(temporary_group.name)
@@ -401,9 +433,27 @@ class Downloader:
                     files.extend(extracted)
                     self.logger.info(f"[{task_id}] Распаковано из {f.name}: {len(extracted)} файлов")
                     if tender_id is not None and table_source and self.state_repo:
-                        self.state_repo.finalize_download_status(
-                            tender_id, table_source, f.name, u_hash, True, None, local_path=f, **parent_identity
-                        )
+                        if f in retained_by_path:
+                            retained = retained_by_path[f]
+                            self.state_repo.promote_verified_existing(
+                                tender_id, f.name, local_path=f, file_id=retained["file_id"],
+                                canonical_source_document_id=retained["source_document_id"],
+                                physical_download_key=retained["physical_download_key"],
+                                url_hash=file_identity_map[str(f)][2],
+                                expected_local_path=retained["expected_local_path"])
+                        else:
+                            self.state_repo.finalize_download_status(
+                                tender_id, table_source, f.name, u_hash, True, None, local_path=f, **parent_identity
+                            )
+                        for volume in (companions or [f]):
+                            if volume in retained_by_path:
+                                retained = retained_by_path[volume]
+                                self.state_repo.promote_verified_existing(
+                                    tender_id, volume.name, local_path=volume, file_id=retained["file_id"],
+                                    canonical_source_document_id=retained["source_document_id"],
+                                    physical_download_key=retained["physical_download_key"],
+                                    url_hash=file_identity_map[str(volume)][2],
+                                    expected_local_path=retained["expected_local_path"])
                         # Записываем mapping для каждого распакованного из архива файла
                         for child in extracted:
                             logical_member_path = self.archive_extractor.original_member_path(child)
@@ -448,6 +498,14 @@ class Downloader:
                 continue
             else:
                 files.append(f)
+                if f in retained_by_path:
+                    retained = retained_by_path[f]
+                    self.state_repo.promote_verified_existing(
+                        tender_id, f.name, local_path=f, file_id=retained["file_id"],
+                        canonical_source_document_id=retained["source_document_id"],
+                        physical_download_key=retained["physical_download_key"],
+                        url_hash=file_identity_map[str(f)][2],
+                        expected_local_path=retained["expected_local_path"])
 
         hashes = []
         for child in extracted_paths:
@@ -463,7 +521,8 @@ class Downloader:
             source_identities.add(identity or str(f.resolve()))
             archive_count += int(self.archive_extractor.is_archive(f))
         metrics = {
-            "source_downloaded_documents": len(source_identities),
+            "source_downloaded_documents": max(0, len(source_identities) - len(retained_by_path)),
+            "reused_source_documents": len(retained_by_path),
             "archives": archive_count,
             "unique_nested_files": len(set(hashes)),
             "repeated_nested_files": max(0, len(hashes) - len(set(hashes))),
@@ -480,6 +539,24 @@ class Downloader:
             failures=failures,
             metrics=metrics,
         )
+
+    @staticmethod
+    def _verified_recovery_multipart_rar_groups(raw_files: List[Path]) -> dict[Path, list[Path]]:
+        groups = {}
+        for path in raw_files:
+            stem, entry = Downloader._rar_group_stem(path.name)
+            if stem:
+                groups.setdefault(stem, []).append((path, entry))
+        result = {}
+        for members in groups.values():
+            if len(members) < 2:
+                continue
+            entries = [path for path, entry in members if entry]
+            names = [path.name.lower() for path, _ in members]
+            if len(entries) != 1 or len(set(names)) != len(names):
+                raise ValueError("recovery multipart RAR set is ambiguous")
+            result[entries[0]] = [path for path, _ in members]
+        return result
 
     @staticmethod
     def _verified_duplicate_multipart_rar_groups(raw_files: List[Path]) -> dict[Path, list[Path]]:
