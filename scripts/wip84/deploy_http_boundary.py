@@ -28,7 +28,10 @@ def main():
         assert state == 'inactive', (unit,state)
     manifest = json.loads((backup/'manifest.json').read_text())
     for name, m in manifest.items():
-        target = RUNTIME/name
+        relative = Path(name)
+        if relative.is_absolute() or '..' in relative.parts or relative == Path('.'):
+            raise SystemExit(f'unsafe runtime path in manifest: {name}')
+        target = RUNTIME/relative
         expected = m['before'] if args.action == 'apply' else m['after']
         assert sha(target.read_bytes() if target.exists() else b'') == expected, name
     for name, m in manifest.items():
@@ -38,7 +41,7 @@ def main():
             continue
         data = (backup/(name+('.candidate' if args.action == 'apply' else '.original'))).read_bytes()
         assert sha(data) == m['after' if args.action == 'apply' else 'before']
-        temporary = target.with_name(name+'.wip84-staging')
+        temporary = target.with_name(target.name+'.wip84-staging')
         with temporary.open('xb') as f:
             f.write(data); f.flush(); os.fsync(f.fileno())
         os.chmod(temporary,m['mode']); os.chown(temporary,m['uid'],m['gid'])
