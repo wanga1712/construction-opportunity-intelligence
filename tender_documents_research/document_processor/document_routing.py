@@ -41,23 +41,42 @@ _COMPUTER_PATTERNS = (
 # Acquisition scope, not evidence or a product-category decision. Names are
 # metadata signals only; unselected documents remain unobserved.
 TARGET_SELECTION_VERSION = "STAGE4_TARGET_DOCUMENTS_V2"
-_COST_TARGET = (
-    r"смет", r"\b(?:лср|лсс|лс|оср|сср|ссрсс|вор|вм|вмр)\b",
+_ESTIMATE_TARGET = (
+    r"смет", r"\b(?:лср|лсс|лс|оср|сср|ссрсс)\b",
+    r"локальн[а-я]*\s+(?:расчет|смет)",
+    r"объектн[а-я]*\s+смет",
+    r"сводн[а-я]*\s+(?:смет|расчет|ведомост)",
+)
+_QUANTITY_TARGET = (
+    r"\b(?:вор|вом|вмр|вм)\b",
     r"ведомост[ьи]\s+(?:объем|работ|материал|ресурс|потребност|дефект)",
-    r"дефектн[а-я]*\s+ведомост", r"ресурсн[а-я]*\s+ведомост",
-    r"локальн[а-я]*\s+(?:расчет|смет)", r"сводн[а-я]*\s+ведомост",
+    r"дефектн[а-я]*\s+ведомост",
+    r"ресурсн[а-я]*\s+ведомост",
 )
 _SPEC_TARGET = (
     r"спецификац", r"перечень\s+(?:материал|оборудован|товар|издели)",
-    r"ведомост[ьи]\s+(?:оборудован|комплект)",
-    r"номенклатур",
+    r"ведомост[ьи]\s+(?:оборудован|комплект)", r"номенклатур",
+)
+_PROJECT_TARGET = (
+    r"проектно[\s-]*сметн[а-я]*\s+документац",
+    r"проектн[а-я]*\s+документац",
+    r"рабоч[а-я]*\s+документац",
+    r"\b(?:пд|рд)\b", r"пояснительн[а-я]*\s+записк",
+    r"график[а-я]*\s+производств[а-я]*\s+работ",
 )
 _TECH_TARGET = (
     r"техническ[а-я]*\s+задани", r"\bтз\b",
     r"задани[ея]\s+на\s+проектирован", r"исходн[а-я]*\s+данн",
     r"описани[ея]\s+объект[а-я]*\s+закупк",
-    r"техническ[а-я]*\s+характеристик", r"требовани[ея]\s+к\s+(?:товар|оборудован|материал)",
+    r"техническ[а-я]*\s+характеристик",
+    r"требовани[ея]\s+к\s+(?:товар|оборудован|материал)",
 )
+_SUPPORTED_DOCUMENT_EXTENSIONS = {
+    ".pdf", ".xls", ".xlsx", ".xlsm", ".ods", ".doc", ".docx", ".odt",
+    ".gsfx", ".csv", ".tsv",
+}
+
+
 def _target_name(raw_name: str) -> str:
     return re.sub(r"[\W_]+", " ", (raw_name or "").lower().replace("ё", "е")).strip()
 
@@ -205,27 +224,41 @@ class DocumentRouter:
         groups = {}
         for item in self.prioritize_links(links, context):
             raw_name = str(item[1] or "")
+            if not raw_name.strip():
+                raw_name = PurePath(str(item[0]).split("?", 1)[0].replace("\\", "/")).name
             name = _target_name(raw_name)
             group, entry = _archive_group(raw_name)
-            cost = self._has_any(name, _COST_TARGET)
+            estimate = self._has_any(name, _ESTIMATE_TARGET)
+            quantity = self._has_any(name, _QUANTITY_TARGET)
             spec = self._has_any(name, _SPEC_TARGET)
+            project = self._has_any(name, _PROJECT_TARGET)
             tech = self._has_any(name, _TECH_TARGET)
             suffix = PurePath(raw_name.replace("\\", "/")).suffix.lower()
             native_estimate = suffix == ".gsfx"
             unsupported_archive = suffix in {".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".cab", ".z", ".001"}
             direct = mode == "computer_tz"
-            target = (spec or tech or (cost and not direct))
-            if mode == "construction_docs":
-                target = cost or spec
-            reason = ("ESTIMATE_OR_QUANTITY" if cost and not direct else
-                      "SPECIFICATION" if spec else "TECHNICAL_REQUIREMENT" if tech else None)
+            priority = (1 if estimate else 2 if quantity else 3 if spec else
+                        4 if project else 5 if tech else None)
+            target = priority is not None
+            if direct:
+                target = spec or tech
+            reason = (
+                "ESTIMATE" if estimate else "QUANTITY_OR_DEFECT_STATEMENT" if quantity else
+                "SPECIFICATION" if spec else "PROJECT_DOCUMENTATION" if project else
+                "TECHNICAL_REQUIREMENT" if tech else None
+            )
             if native_estimate:
-                target, reason = True, "NATIVE_ESTIMATE_GSFX"
+                target, reason, priority = True, "NATIVE_ESTIMATE_GSFX", 1
             if unsupported_archive:
-                target, reason = False, "UNSUPPORTED_ARCHIVE_FORMAT"
+                target, reason, priority = False, "UNSUPPORTED_ARCHIVE_FORMAT", None
+            elif not group and target and suffix not in _SUPPORTED_DOCUMENT_EXTENSIONS and not native_estimate:
+                target, reason, priority = False, "UNSUPPORTED_DOCUMENT_FORMAT", None
             row = dict(link=item, group=group, entry=entry, target=target,
                        tech=tech, unsupported_archive=unsupported_archive,
-                       reason=reason if target or unsupported_archive else None)
+                       priority=priority,
+                       review_required=not bool(raw_name.strip()) or
+                           not PurePath(raw_name.replace("\\", "/")).suffix,
+                       reason=reason if target or unsupported_archive or reason == "UNSUPPORTED_DOCUMENT_FORMAT" else None)
             rows.append(row)
             if group:
                 groups.setdefault(group, []).append(row)
@@ -256,7 +289,9 @@ class DocumentRouter:
                 reason = "ARCHIVE_ENTRY_MISSING"
             else:
                 take = r["target"]
-                reason = r["reason"] if take or r["unsupported_archive"] else "NO_TARGET_NAME_SIGNAL"
+                reason = (r["reason"] if r["reason"] else
+                          "NO_NAME_OR_EXTENSION_REVIEW" if r["review_required"] else
+                          "NO_TARGET_NAME_SIGNAL")
             if take:
                 selected.append(item)
             decisions.append({
@@ -266,6 +301,7 @@ class DocumentRouter:
                 "file_name": item[1],
                 "decision": "SELECTED" if take else "DEFERRED",
                 "reason": reason,
+                "priority": r["priority"],
             })
         plan = {
             "policy_version": TARGET_SELECTION_VERSION,
@@ -275,7 +311,8 @@ class DocumentRouter:
             "deferred_link_count": len(links) - len(selected),
             "selection_scope": "TARGETED_NOT_EXHAUSTIVE",
             "review_required": not selected and bool(links) or any(
-                d["reason"] in ("ARCHIVE_ENTRY_MISSING", "UNSUPPORTED_ARCHIVE_FORMAT")
+                d["reason"] in ("ARCHIVE_ENTRY_MISSING", "UNSUPPORTED_ARCHIVE_FORMAT",
+                                "UNSUPPORTED_DOCUMENT_FORMAT", "NO_NAME_OR_EXTENSION_REVIEW")
                 for d in decisions),
             "decisions": decisions,
         }
@@ -352,53 +389,22 @@ class DocumentRouter:
         return [item for item in eligible if (item[2], item[3]) in wanted], result
 
     def _score_name(self, mode: str, raw_name: str) -> int:
-        name = (raw_name or "").lower()
-        if mode == "project_tz":
-            return self._weighted_score(
-                name,
-                positives=(
-                    (r"\u0442\u0435\u0445\u043d\u0438\u0447\u0435\u0441\u043a[\u0430-\u044f]* \u0437\u0430\u0434\u0430\u043d\u0438", 100),
-                    (r"\b\u0442\u0437\b", 95),
-                    (r"\u0437\u0430\u0434\u0430\u043d\u0438[\u0435\u044f] \u043d\u0430 \u043f\u0440\u043e\u0435\u043a\u0442\u0438\u0440\u043e\u0432\u0430\u043d", 95),
-                    (r"\u0438\u0441\u0445\u043e\u0434\u043d[\u0430-\u044f]* \u0434\u0430\u043d\u043d", 70),
-                    (r"\u0441\u043f\u0435\u0446\u0438\u0444\u0438\u043a\u0430\u0446", 55),
-                    (r"\u043f\u043e\u044f\u0441\u043d\u0438\u0442\u0435\u043b\u044c\u043d[\u0430-\u044f]* \u0437\u0430\u043f\u0438\u0441", 45),
-                ),
-                negatives=((r"\u0444\u043e\u0440\u043c\u0430 \u0437\u0430\u044f\u0432\u043a", -60), (r"\u0434\u043e\u0433\u043e\u0432\u043e\u0440", -25), (r"\u043f\u0440\u043e\u0442\u043e\u043a\u043e\u043b", -25)),
-            )
-        if mode == "computer_tz":
-            return self._weighted_score(
-                name,
-                positives=(
-                    (r"\u0442\u0435\u0445\u043d\u0438\u0447\u0435\u0441\u043a[\u0430-\u044f]* \u0437\u0430\u0434\u0430\u043d\u0438", 100),
-                    (r"\b\u0442\u0437\b", 95),
-                    (r"\u0441\u043f\u0435\u0446\u0438\u0444\u0438\u043a\u0430\u0446", 90),
-                    (r"\u0445\u0430\u0440\u0430\u043a\u0442\u0435\u0440\u0438\u0441\u0442\u0438\u043a", 85),
-                    (r"\u043a\u043e\u043d\u0444\u0438\u0433\u0443\u0440\u0430\u0446", 75),
-                    (r"\u043e\u043f\u0438\u0441\u0430\u043d\u0438[\u0435\u044f] \u043e\u0431\u044a\u0435\u043a\u0442\u0430 \u0437\u0430\u043a\u0443\u043f\u043a\u0438", 70),
-                ),
-                negatives=((r"\u043f\u0440\u043e\u0435\u043a\u0442 \u0434\u043e\u0433\u043e\u0432\u043e\u0440", -50), (r"\u043f\u0440\u043e\u0442\u043e\u043a\u043e\u043b", -30), (r"\u0437\u0430\u044f\u0432\u043a", -25)),
-            )
-        if mode == "construction_docs":
-            return self._weighted_score(
-                name,
-                positives=(
-                    (r"\u0441\u0432\u043e\u0434\u043d[\u0430-\u044f]* \u0432\u0435\u0434\u043e\u043c", 100),
-                    (r"\u0432\u0435\u0434\u043e\u043c\u043e\u0441\u0442[\u044c\u044f] \u043e\u0431\u044a\u0435\u043c", 95),
-                    (r"\u043b\u043e\u043a\u0430\u043b\u044c\u043d[\u0430-\u044f]* \u0441\u043c\u0435\u0442", 92),
-                    (r"\u0441\u043c\u0435\u0442", 88),
-                    (r"\u0441\u043f\u0435\u0446\u0438\u0444\u0438\u043a\u0430\u0446", 80),
-                    (r"\u0432\u0435\u0434\u043e\u043c\u043e\u0441\u0442[\u044c\u044f] \u043c\u0430\u0442\u0435\u0440\u0438\u0430\u043b", 75),
-                    (r"\u0440\u0430\u0431\u043e\u0447[\u0430-\u044f]* \u0434\u043e\u043a\u0443\u043c\u0435\u043d\u0442\u0430\u0446", 55),
-                    (r"\u0447\u0435\u0440\u0442\u0435\u0436", 45),
-                ),
-                negatives=((r"\u0444\u043e\u0440\u043c\u0430 \u0437\u0430\u044f\u0432\u043a", -60), (r"\u043f\u0440\u043e\u0442\u043e\u043a\u043e\u043b", -30), (r"\u0434\u043e\u0433\u043e\u0432\u043e\u0440", -20)),
-            )
-        return self._weighted_score(
-            name,
-            positives=((r"\u0441\u043f\u0435\u0446\u0438\u0444\u0438\u043a\u0430\u0446", 45), (r"\u0442\u0435\u0445\u043d\u0438\u0447\u0435\u0441\u043a[\u0430-\u044f]* \u0437\u0430\u0434\u0430\u043d\u0438", 45), (r"\u0441\u043c\u0435\u0442", 40)),
-            negatives=((r"\u0437\u0430\u044f\u0432\u043a", -30),),
-        )
+        name = _target_name(raw_name)
+        # Priority orders all positively selected documents; it never truncates
+        # the selection. Project archives remain eligible with opaque names.
+        if self._has_any(name, _ESTIMATE_TARGET) or str(raw_name).lower().endswith(".gsfx"):
+            return 500
+        if self._has_any(name, _QUANTITY_TARGET):
+            return 400
+        if self._has_any(name, _SPEC_TARGET):
+            return 300
+        if self._has_any(name, _PROJECT_TARGET):
+            return 200
+        if self._has_any(name, _TECH_TARGET):
+            return 100
+        if _archive_group(raw_name)[0]:
+            return 50
+        return 0
 
     @staticmethod
     def _has_any(text: str, patterns: Iterable[str]) -> bool:

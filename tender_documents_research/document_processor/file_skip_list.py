@@ -108,22 +108,27 @@ def should_skip_file(file_name: Optional[str]) -> bool:
     :param file_name: Имя файла из БД (может быть None)
     :return: True если файл бесполезен
     """
+    # Missing names and extensions are not proof that a document is irrelevant.
+    # Keep them for DocumentRouter review, especially for opaque project bundles.
     if not file_name or not file_name.strip():
-        # Файл без имени — пропускаем
-        return True
+        return False
 
     name = file_name.strip()
     path = Path(name)
     ext = path.suffix.lower()
     stem = path.stem.lower().strip()
 
-    # 1. Файл без расширения (например "Информация о контракте")
+    # No-extension files may be named by source systems without a suffix.
+    # The router records them as unresolved instead of silently excluding them.
     if not ext:
-        return True
+        return False
 
-    # 2. Расширение в чёрном списке
+    # Signature sidecars remain definitive non-document artifacts.
+    # XML can contain structured estimate/specification data, so keep it for routing.
     if ext in _EXTENSIONS:
-        return True
+        if ext in {".sig", ".p7s"}:
+            return True
+        return False
 
     # 3. Точное совпадение имени (без расширения)
     if stem in _EXACT:

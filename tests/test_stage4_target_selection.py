@@ -49,6 +49,43 @@ class TargetSelectionTests(unittest.TestCase):
                                                        "Документация.part1.rar", "Документация.part2.rar"})
             self.assertFalse(plan["review_required"])
 
+    def test_construction_target_priority_orders_all_selected_documents(self):
+        names = [
+            "Техническое задание.pdf",
+            "Проектная документация ПД.pdf",
+            "Спецификация материалов.xlsx",
+            "ВОР № 2.xlsx",
+            "ЛС № 3 — объектная смета.pdf",
+        ]
+        selected, plan = self.selected(names)
+        self.assertEqual(len(selected), 5)
+        self.assertEqual([x[1] for x in selected], [
+            "ЛС № 3 — объектная смета.pdf",
+            "ВОР № 2.xlsx",
+            "Спецификация материалов.xlsx",
+            "Проектная документация ПД.pdf",
+            "Техническое задание.pdf",
+        ])
+        self.assertEqual([d["priority"] for d in plan["decisions"] if d["decision"] == "SELECTED"],
+                         [1, 2, 3, 4, 5])
+
+    def test_opaque_archives_and_uncertain_names_reach_router(self):
+        from tender_documents_research.document_processor.file_skip_list import should_skip_file
+        self.assertFalse(should_skip_file(None))
+        self.assertFalse(should_skip_file("scan without suffix"))
+        self.assertFalse(should_skip_file("Смета.xml"))
+        self.assertTrue(should_skip_file("Смета.pdf.sig"))
+        selected, plan = self.selected(["package_2026.zip", ""])
+        self.assertEqual([x[1] for x in selected], ["package_2026.zip"])
+        self.assertTrue(plan["review_required"])
+        self.assertEqual(plan["decisions"][1]["reason"], "NO_NAME_OR_EXTENSION_REVIEW")
+
+    def test_target_name_with_unsupported_format_requires_review(self):
+        selected, plan = self.selected(["ЛСР.unknown"])
+        self.assertEqual(selected, [])
+        self.assertTrue(plan["review_required"])
+        self.assertEqual(plan["decisions"][0]["reason"], "UNSUPPORTED_DOCUMENT_FORMAT")
+
     def test_native_estimate_selected_regardless_of_name_and_mode(self):
         for context in (self.construction, RoutingContext(title="Поставка компьютеров"),
                         RoutingContext(title="Проектирование школы"), RoutingContext(title="Поставка")):
