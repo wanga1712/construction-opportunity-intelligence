@@ -144,6 +144,32 @@ class TargetSelectionTests(unittest.TestCase):
             self.assertFalse(validate_open(nonestimate, Mock()))
             self.assertFalse(ArchiveExtractor(Mock()).is_archive(valid))
 
+    def test_same_name_standalone_rars_are_distinct_physical_documents(self):
+        import hashlib
+        first_key, second_key = hashlib.sha256(b"v5-41").hexdigest(), hashlib.sha256(b"v5-42").hexdigest()
+        first = ("http://fixture.invalid/41", "Документация.rar", 41, first_key)
+        second = ("http://fixture.invalid/42", "Документация.rar", 42, second_key)
+        recovery = {"version": "STAGE4_RECOVERY_V1", "manifest_sha256": "a" * 64,
+                    "original_queue_id": 100,
+                    "acquire": [{"source_document_id": 41, "physical_download_key": first_key}],
+                    "retain": []}
+        selected, plan = self.router.select_target_links([first, second], self.construction,
+                                                          recovery=recovery)
+        self.assertEqual(selected, [first])
+        self.assertEqual(plan["selected_link_count"], 1)
+
+    def test_recovery_requires_all_numbered_rar_volumes(self):
+        import hashlib
+        first_key, second_key = hashlib.sha256(b"v5-a").hexdigest(), hashlib.sha256(b"v5-b").hexdigest()
+        first = ("http://fixture.invalid/51", "Сметы.rar", 51, first_key)
+        second = ("http://fixture.invalid/52", "Сметы.r00", 52, second_key)
+        recovery = {"version": "STAGE4_RECOVERY_V1", "manifest_sha256": "b" * 64,
+                    "original_queue_id": 101,
+                    "acquire": [{"source_document_id": 51, "physical_download_key": first_key}],
+                    "retain": []}
+        with self.assertRaisesRegex(ValueError, "recovery RAR set is split"):
+            self.router.select_target_links([first, second], self.construction, recovery=recovery)
+
     def test_missing_archive_entry_not_silently_selected(self):
         selected, plan = self.selected(["Сметы.part2.rar"])
         self.assertEqual(selected, [])

@@ -371,12 +371,17 @@ class DocumentRouter:
             raise ValueError("approved recovery identity missing from current eligible source links")
         for members in rar_groups.values():
             if any(pair in wanted for pair, _, _ in members):
+                # Same-name standalone .rar documents are separate physical sources.
+                # V5 identity and storage isolate them. A numbered .rNN companion is
+                # required before treating same-stem files as one multipart set.
+                names = [name for _, _, name in members]
+                has_numbered_volume = any(re.search(r"\.r\d\d$", name) for name in names)
+                if not has_numbered_volume and all(name.endswith(".rar") for name in names):
+                    continue
                 if (not all(pair in wanted for pair, _, _ in members)
                         or sum(entry for _, entry, _ in members) != 1
-                        or len({name for _, _, name in members}) != len(members)):
+                        or len(set(names)) != len(members)):
                     raise ValueError("recovery RAR set is split or ambiguous")
-                # For numbered sets require a contiguous sequence; the existing router
-                # requires an entry but does not validate gaps between volume numbers.
                 numbers = []
                 for _, _, name in members:
                     match = re.search(r"\.part(\d+)\.rar$|\.r(\d\d)$", name)
