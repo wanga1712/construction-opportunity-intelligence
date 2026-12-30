@@ -36,8 +36,8 @@ class SupplementalSelectionTests(unittest.TestCase):
     def test_approved_name_deferred_documents_are_selected_without_changing_normal_mode(self):
         router = DocumentRouter()
         context = RoutingContext(title="Строительство школы")
-        links = [("https://fixture/a","Приложение №1 Описание объекта закупки.docx",101,A),
-                 ("https://fixture/b","медико техническое задание.pdf",102,B),
+        links = [("https://fixture/a","Приложение №1 Общий файл.docx",101,A),
+                 ("https://fixture/b","Приложение №2 Дополнительный файл.pdf",102,B),
                  ("https://fixture/c","Смета.xlsx",103,C)]
         normal, before = router.select_target_links(links, context)
         self.assertEqual([x[2] for x in normal],[103])
@@ -139,6 +139,9 @@ class SupplementalSelectionTests(unittest.TestCase):
         sql,params=cur.execute.call_args.args
         self.assertIn("INSERT INTO document_processing_queue",sql)
         self.assertIn("research_generation_hash",sql)
+        original_check=next(call.args[0] for call in cur.execute.call_args_list
+                            if "status IN ('COMPLETED','FAILED','SKIPPED_NOT_TARGET','NO_LINKS')" in call.args[0])
+        self.assertIn("NOT (COALESCE(category_context,'{}'::jsonb) ? 'stage4_recovery')",original_check)
         self.assertEqual(params[-1],stage4_recovery_generation_hash(19,plan((101,A))))
         self.assertEqual(params[6].adapted["stage4_recovery"],normalize_stage4_recovery(plan((101,A))))
         self.assertFalse(any("UPDATE document_processing_queue" in call.args[0] for call in cur.execute.call_args_list))

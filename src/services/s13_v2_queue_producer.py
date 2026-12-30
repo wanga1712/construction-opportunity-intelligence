@@ -134,7 +134,8 @@ class S13V2QueueProducer:
                     cur.execute("""SELECT id FROM document_processing_queue
                         WHERE id=%s AND procurement_id=%s
                           AND pipeline_generation='S13_V2_DOWNLOAD_ONLY'
-                          AND research_action='DOWNLOAD_ONLY' AND status='COMPLETED'
+                          AND research_action='DOWNLOAD_ONLY'
+                          AND status IN ('COMPLETED','FAILED','SKIPPED_NOT_TARGET','NO_LINKS')
                           AND source_table=%s AND source_id IS NOT DISTINCT FROM %s
                           AND contract_number IS NOT DISTINCT FROM %s
                           AND NOT (COALESCE(category_context,'{}'::jsonb) ? 'stage4_recovery')""",
