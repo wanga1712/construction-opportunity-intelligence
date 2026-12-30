@@ -178,6 +178,17 @@ class SupplementalSelectionTests(unittest.TestCase):
 
 
 
+    def test_recovery_rar_temp_names_share_entry_basename_for_unrar(self):
+        from tender_documents_research.document_processor.downloader import Downloader
+        entry = "СМ часть 2 формат pdf.part1.rar"
+        volume2 = "СМ часть 3 формат pdf.part2.rar"
+        volume3 = "СМ часть 4 формат pdf.part3.rar"
+        self.assertEqual(Downloader._recovery_rar_temp_name(entry, entry), entry)
+        self.assertEqual(Downloader._recovery_rar_temp_name(entry, volume2),
+                         "СМ часть 2 формат pdf.part2.rar")
+        self.assertEqual(Downloader._recovery_rar_temp_name(entry, volume3),
+                         "СМ часть 2 формат pdf.part3.rar")
+
     def test_russian_part_labels_group_as_one_complete_rar_set(self):
         names = [
             "\u0421\u041c \u0447\u0430\u0441\u0442\u044c 2 \u0444\u043e\u0440\u043c\u0430\u0442 pdf.part1.rar",

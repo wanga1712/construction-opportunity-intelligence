@@ -419,8 +419,9 @@ class Downloader:
                         temporary_group = tempfile.TemporaryDirectory(prefix=".rar-verified-", dir=str(f.parent))
                         group_dir = Path(temporary_group.name)
                         for volume in companions:
-                            shutil.copy2(volume, group_dir / volume.name)
-                        extraction_source = group_dir / f.name
+                            temp_name = self._recovery_rar_temp_name(f.name, volume.name)
+                            shutil.copy2(volume, group_dir / temp_name)
+                        extraction_source = group_dir / self._recovery_rar_temp_name(f.name, f.name)
                     extracted = self.archive_extractor.extract_recursive(
                         extraction_source, extraction_dir, **({"isolate_nested": True} if strict_identity else {}))
                 except (ValueError, OSError, zipfile.BadZipFile) as exc:
@@ -545,6 +546,15 @@ class Downloader:
             failures=failures,
             metrics=metrics,
         )
+
+    @staticmethod
+    def _recovery_rar_temp_name(entry_name: str, volume_name: str) -> str:
+        """Present verified recovery volumes under one common RAR basename to unrar."""
+        entry = re.fullmatch(r"(.+)\.part\d+\.rar", entry_name, re.IGNORECASE)
+        volume = re.fullmatch(r".+(\.part\d+\.rar)", volume_name, re.IGNORECASE)
+        if entry and volume:
+            return entry.group(1) + volume.group(1)
+        return volume_name
 
     @staticmethod
     def _verified_recovery_multipart_rar_groups(raw_files: List[Path]) -> dict[Path, list[Path]]:
