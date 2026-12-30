@@ -145,11 +145,41 @@ class S13V2QueueProducer:
                         raise ValueError("original completed stage4 task not proven")
                     cur.execute("""SELECT id FROM document_processing_queue
                         WHERE procurement_id=%s AND pipeline_generation='S13_V2_DOWNLOAD_ONLY'
-                          AND (status IN ('PENDING','PROCESSING')
-                               OR COALESCE(category_context,'{}'::jsonb) ? 'stage4_recovery')
-                        LIMIT 1""", (procurement_id,))
+                          AND status IN ('PENDING','PROCESSING') LIMIT 1""", (procurement_id,))
                     if cur.fetchone() is not None:
-                        raise ValueError("existing active or different supplemental task; do not replay")
+                        raise ValueError("existing active task; do not replay")
+                    retry_of = recovery.get("retry_of_queue_id")
+                    continue_from = recovery.get("continue_from_queue_id")
+                    if retry_of is not None:
+                        predecessor_manifest = recovery.get(
+                            "retry_of_manifest_sha256", recovery["manifest_sha256"])
+                        cur.execute("""SELECT id FROM document_processing_queue
+                            WHERE id=%s AND procurement_id=%s
+                              AND pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND status='FAILED'
+                              AND category_context->'stage4_recovery'->>'manifest_sha256'=%s
+                              AND category_context->'stage4_recovery'->>'original_queue_id'=%s LIMIT 1""",
+                            (retry_of, procurement_id, predecessor_manifest,
+                             str(recovery["original_queue_id"])))
+                        if cur.fetchone() is None:
+                            raise ValueError("retry predecessor is not the matching failed recovery task")
+                    elif continue_from is not None:
+                        predecessor_manifest = recovery["continue_from_manifest_sha256"]
+                        cur.execute("""SELECT id FROM document_processing_queue
+                            WHERE id=%s AND procurement_id=%s
+                              AND pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND status='COMPLETED'
+                              AND category_context->'stage4_recovery'->>'manifest_sha256'=%s
+                              AND category_context->'stage4_recovery'->>'original_queue_id'=%s LIMIT 1""",
+                            (continue_from, procurement_id, predecessor_manifest,
+                             str(recovery["original_queue_id"])))
+                        if cur.fetchone() is None:
+                            raise ValueError("continuation predecessor is not the matching completed recovery task")
+                    else:
+                        cur.execute("""SELECT id FROM document_processing_queue
+                            WHERE procurement_id=%s AND pipeline_generation='S13_V2_DOWNLOAD_ONLY'
+                              AND COALESCE(category_context,'{}'::jsonb) ? 'stage4_recovery' LIMIT 1""",
+                            (procurement_id,))
+                        if cur.fetchone() is not None:
+                            raise ValueError("existing supplemental task; explicit predecessor required")
                     for retained in recovery["retain"]:
                         cur.execute("""SELECT id FROM document_files
                             WHERE id=%s AND procurement_id=%s

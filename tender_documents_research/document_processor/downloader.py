@@ -245,7 +245,8 @@ class Downloader:
         lower = Path(name.replace("\\", "/")).name.lower()
         match = re.fullmatch(r"(.+)\.part(\d+)\.rar", lower)
         if match:
-            return f"part:{match.group(1)}", int(match.group(2)) == 1
+            stem = re.sub(r"\b\u0447\u0430\u0441\u0442\u044c\s*\d+\b", "\u0447\u0430\u0441\u0442\u044c", match.group(1))
+            return f"part:{stem}", int(match.group(2)) == 1
         match = re.fullmatch(r"(.+)\.r(\d{2})", lower)
         if match:
             return f"classic:{match.group(1)}", int(match.group(2)) == 0
@@ -469,6 +470,11 @@ class Downloader:
                                 physical_download_key=child_physical_key
                             )
                             child_identity = {"file_id": child_id} if strict_identity else {}
+                            if not child.is_file() or child.stat().st_size <= 0:
+                                self.state_repo.finalize_download_status(
+                                    tender_id, table_source, logical_member_name, child_hash, False,
+                                    "empty archive member", **child_identity)
+                                continue
                             self.state_repo.finalize_download_status(
                                 tender_id, table_source, logical_member_name, child_hash, True, None, local_path=child,
                                 **child_identity
@@ -548,14 +554,22 @@ class Downloader:
             if stem:
                 groups.setdefault(stem, []).append((path, entry))
         result = {}
-        for members in groups.values():
+        for stem, members in groups.items():
             if len(members) < 2:
                 continue
             entries = [path for path, entry in members if entry]
             names = [path.name.lower() for path, _ in members]
+            if stem.startswith("classic:"):
+                companions = [path for path, _ in members if re.search(r"\.r\d{2}$", path.name.lower())]
+                if not companions:
+                    continue
             if len(entries) != 1 or len(set(names)) != len(names):
                 raise ValueError("recovery multipart RAR set is ambiguous")
-            result[entries[0]] = [path for path, _ in members]
+            if stem.startswith("part:"):
+                numbers = sorted(int(re.search(r"\.part(\d+)\.rar$", path.name, re.I).group(1)) for path,_ in members)
+                if numbers != list(range(1,max(numbers)+1)):
+                    raise ValueError("recovery multipart RAR set has missing volumes")
+            result[entries[0]] = [path for path,_ in members]
         return result
 
     @staticmethod

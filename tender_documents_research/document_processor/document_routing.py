@@ -94,7 +94,8 @@ def _archive_group(raw_name: str) -> tuple[str | None, bool]:
     name = PurePath((raw_name or "").replace("\\", "/")).name.lower()
     match = re.fullmatch(r"(.+)\.part(\d+)\.rar", name)
     if match:
-        return "rar-part:" + match[1], int(match[2]) == 1
+        stem = re.sub(r"\b\u0447\u0430\u0441\u0442\u044c\s*\d+\b", "\u0447\u0430\u0441\u0442\u044c", match[1])
+        return "rar-part:" + stem, int(match[2]) == 1
     match = re.fullmatch(r"(.+)\.r(\d\d)", name)
     if match:
         return "rar:" + match[1], int(match[2]) == 0
@@ -132,8 +133,9 @@ def normalize_stage4_recovery(plan: dict) -> dict:
     if not digest(plan.get("manifest_sha256")) or not positive(plan.get("original_queue_id")):
         raise ValueError("recovery requires verified manifest and original queue")
     acquire, retain = plan.get("acquire"), plan.get("retain")
-    if not isinstance(acquire, list) or not acquire or not isinstance(retain, list):
-        raise ValueError("recovery requires a nonempty acquisition list and retained references")
+    if (not isinstance(acquire, list) or not isinstance(retain, list)
+            or (not acquire and not retain)):
+        raise ValueError("recovery requires acquisition or verified retained references")
     pairs, keys, source_ids = set(), set(), set()
     for item in acquire:
         if not isinstance(item, dict) or not positive(item.get("source_document_id")) or not digest(item.get("physical_download_key")):
@@ -160,11 +162,35 @@ def normalize_stage4_recovery(plan: dict) -> dict:
         retained_ids.add(item["file_id"])
         clean_retained.append({key: item[key] for key in
             ("file_id","source_document_id","sha256","pipeline_generation","physical_download_key")})
-    return {"version": "STAGE4_RECOVERY_V1", "manifest_sha256": plan["manifest_sha256"],
-            "original_queue_id": plan["original_queue_id"],
-            "acquire": [{"source_document_id": sid, "physical_download_key": key}
-                        for sid, key in sorted(pairs)],
-            "retain": sorted(clean_retained, key=lambda item: item["file_id"])}
+    result = {"version": "STAGE4_RECOVERY_V1", "manifest_sha256": plan["manifest_sha256"],
+              "original_queue_id": plan["original_queue_id"],
+              "acquire": [{"source_document_id": sid, "physical_download_key": key}
+                          for sid, key in sorted(pairs)],
+              "retain": sorted(clean_retained, key=lambda item: item["file_id"])}
+    retry_of = plan.get("retry_of_queue_id")
+    retry_manifest = plan.get("retry_of_manifest_sha256")
+    continue_from = plan.get("continue_from_queue_id")
+    continue_manifest = plan.get("continue_from_manifest_sha256")
+    if retry_of is not None and continue_from is not None:
+        raise ValueError("recovery cannot retry and continue from predecessors together")
+    if retry_of is not None:
+        if not positive(retry_of):
+            raise ValueError("invalid failed recovery predecessor")
+        result["retry_of_queue_id"] = retry_of
+        if retry_manifest is not None:
+            if not isinstance(retry_manifest, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", retry_manifest):
+                raise ValueError("invalid failed recovery predecessor manifest")
+            result["retry_of_manifest_sha256"] = retry_manifest.lower()
+    elif retry_manifest is not None:
+        raise ValueError("retry predecessor manifest requires retry_of_queue_id")
+    if continue_from is not None:
+        if not positive(continue_from) or not isinstance(continue_manifest, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", continue_manifest):
+            raise ValueError("completed recovery continuation requires queue id and manifest")
+        result["continue_from_queue_id"] = continue_from
+        result["continue_from_manifest_sha256"] = continue_manifest.lower()
+    elif continue_manifest is not None:
+        raise ValueError("continuation manifest requires continue_from_queue_id")
+    return result
 
 
 def stage4_recovery_generation_hash(procurement_id: int, plan: dict) -> str:

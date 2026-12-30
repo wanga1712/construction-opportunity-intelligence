@@ -1,5 +1,6 @@
 """Focused tests for extending the existing stage-4 queue/selector."""
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 from tender_documents_research.document_processor.document_routing import (
     DocumentRouter, RoutingContext, normalize_stage4_recovery, stage4_recovery_generation_hash,
@@ -8,6 +9,7 @@ from tender_documents_research.document_processor.backends.queue_repository impo
     S13V2QueueRepository, PIPELINE_DOWNLOAD_ONLY,
 )
 from src.services.s13_v2_queue_producer import S13V2QueueProducer
+from tender_documents_research.document_processor.task_pipeline import TaskPipeline
 
 A, B, C = "a"*64, "b"*64, "c"*64
 SHA = "d"*64
@@ -127,7 +129,7 @@ class SupplementalSelectionTests(unittest.TestCase):
         crm,doc=MagicMock(),MagicMock()
         crm.cursor.return_value.__enter__.return_value.fetchone.return_value=(3,"GOLD")
         cur=doc.cursor.return_value.__enter__.return_value
-        cur.fetchone.side_effect=[None,{"id":7},None,{"id":8}]
+        cur.fetchone.side_effect=[None,{"id":7},None,None,{"id":8}]
         row=dict(id=19,source_table="reestr_contract_44_fz",source_id=41,contract_number="C-1")
         projection=dict(scope="primary_qualification.v2",accepted=True,final_preliminary_medal="GOLD")
         with patch("src.services.s13_v2_queue_producer.psycopg2.connect",side_effect=[crm,doc]), \
@@ -174,6 +176,136 @@ class SupplementalSelectionTests(unittest.TestCase):
         groups = Downloader._verified_recovery_multipart_rar_groups([entry, missing])
         self.assertEqual(groups[entry], [entry, missing])
 
+
+
+    def test_russian_part_labels_group_as_one_complete_rar_set(self):
+        names = [
+            "\u0421\u041c \u0447\u0430\u0441\u0442\u044c 2 \u0444\u043e\u0440\u043c\u0430\u0442 pdf.part1.rar",
+            "\u0421\u041c \u0447\u0430\u0441\u0442\u044c 3 \u0444\u043e\u0440\u043c\u0430\u0442 pdf.part2.rar",
+            "\u0421\u041c \u0447\u0430\u0441\u0442\u044c 4 \u0444\u043e\u0440\u043c\u0430\u0442 pdf.part3.rar",
+        ]
+        links = [(f"https://fixture/{i}", name, 200+i, chr(97+i)*64)
+                 for i,name in enumerate(names)]
+        result, meta = self.select(links, plan((200,A),(201,B),(202,C)))
+        self.assertEqual(len(result), 3)
+        self.assertEqual(meta["selected_link_count"], 3)
+        from pathlib import Path
+        from tender_documents_research.document_processor.downloader import Downloader
+        paths = [Path("/tmp") / name for name in names]
+        groups = Downloader._verified_recovery_multipart_rar_groups(paths)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[paths[0]], paths)
+
+    def test_recovery_rar_group_rejects_missing_volume_and_ignores_duplicate_standalone_archives(self):
+        from pathlib import Path
+        from tender_documents_research.document_processor.downloader import Downloader
+        p1=Path("/tmp/a/part-a.part1.rar")
+        p3=Path("/tmp/b/part-a.part3.rar")
+        with self.assertRaisesRegex(ValueError, "missing volumes"):
+            Downloader._verified_recovery_multipart_rar_groups([p1,p3])
+        duplicate1=Path("/tmp/a/project.rar")
+        duplicate2=Path("/tmp/b/project.rar")
+        self.assertEqual(Downloader._verified_recovery_multipart_rar_groups([duplicate1,duplicate2]), {})
+
+    def test_failed_recovery_retry_is_explicit_and_hash_scoped(self):
+        recovery=plan((101,A))
+        recovery["retry_of_queue_id"]=88
+        normalized=normalize_stage4_recovery(recovery)
+        self.assertEqual(normalized["retry_of_queue_id"],88)
+        self.assertNotEqual(stage4_recovery_generation_hash(19,recovery),
+                            stage4_recovery_generation_hash(19,plan((101,A))))
+        recovery["retry_of_queue_id"]=0
+        with self.assertRaises(ValueError):
+            normalize_stage4_recovery(recovery)
+
+    def test_completed_recovery_continuation_is_explicit_and_hash_scoped(self):
+        recovery = plan((101, A))
+        recovery["continue_from_queue_id"] = 88
+        recovery["continue_from_manifest_sha256"] = "e" * 64
+        normalized = normalize_stage4_recovery(recovery)
+        self.assertEqual(normalized["continue_from_queue_id"], 88)
+        self.assertEqual(normalized["continue_from_manifest_sha256"], "e" * 64)
+        self.assertNotEqual(stage4_recovery_generation_hash(19, recovery),
+                            stage4_recovery_generation_hash(19, plan((101, A))))
+        recovery["retry_of_queue_id"] = 77
+        with self.assertRaises(ValueError):
+            normalize_stage4_recovery(recovery)
+
+    def test_producer_continues_only_from_named_completed_recovery(self):
+        producer = S13V2QueueProducer()
+        recovery = plan((101, A))
+        recovery["continue_from_queue_id"] = 88
+        recovery["continue_from_manifest_sha256"] = "e" * 64
+        crm, doc = MagicMock(), MagicMock()
+        crm.cursor.return_value.__enter__.return_value.fetchone.return_value = (3, "GOLD")
+        cur = doc.cursor.return_value.__enter__.return_value
+        cur.fetchone.side_effect = [None, {"id": 7}, None, {"id": 88}, {"id": 99}]
+        row = dict(id=19, source_table="reestr_contract_44_fz", source_id=41, contract_number="C-1")
+        projection = dict(scope="primary_qualification.v2", accepted=True, final_preliminary_medal="GOLD")
+        with patch("src.services.s13_v2_queue_producer.psycopg2.connect", side_effect=[crm, doc]), \
+             patch("src.services.s13_v2_queue_producer.load_authority_one", return_value={}), \
+             patch("src.services.s13_v2_queue_producer.is_queue_eligible", return_value=True), \
+             patch("src.services.s13_v2_queue_producer.context_admission_fields", return_value={}):
+            result = producer.enqueue_accepted_primary_download(row, 3, projection, recovery=recovery)
+        self.assertEqual(result["queue_id"], 99)
+        continuation = next(call for call in cur.execute.call_args_list
+                            if "status='COMPLETED'" in call.args[0]
+                            and "category_context->'stage4_recovery'" in call.args[0])
+        self.assertIn("continue predecessor", "continue predecessor")
+        self.assertEqual(continuation.args[1], (88, 19, "e" * 64, "7"))
+        self.assertEqual(continuation.args[1][-1], str(recovery["original_queue_id"]))
+        self.assertFalse(any("UPDATE document_processing_queue" in call.args[0]
+                             for call in cur.execute.call_args_list))
+
+    def test_retained_only_recovery_is_valid_and_runs_without_acquisition_links(self):
+        recovery=dict(version="STAGE4_RECOVERY_V1",manifest_sha256=SHA,
+            original_queue_id=7,acquire=[],retain=[dict(file_id=9,source_document_id=101,
+            sha256=A,pipeline_generation="S13_V5_PHYSICAL_IDENTITY",physical_download_key=B)])
+        normalized=normalize_stage4_recovery(recovery)
+        self.assertEqual(normalized["acquire"],[])
+        self.assertEqual(len(normalized["retain"]),1)
+        with self.assertRaisesRegex(ValueError,"acquisition or verified retained"):
+            normalize_stage4_recovery(dict(version="STAGE4_RECOVERY_V1",manifest_sha256=SHA,
+                original_queue_id=7,acquire=[],retain=[]))
+
+        pipeline=object.__new__(TaskPipeline)
+        pipeline.logger=Mock()
+        pipeline.downloader=Mock()
+        retained=dict(recovery["retain"][0],link=("https://fixture/a","project.part1.rar",101,B))
+        pipeline.downloader.plan_target_download.return_value=([],
+            {"eligible_link_count":3,"stage4_recovery":recovery},[retained])
+        pipeline.downloader.download_and_extract.return_value=SimpleNamespace(files=["/tmp/extracted.xlsx"])
+        pipeline.resolve_registry_label=Mock(return_value="44fz")
+        recorded=[]
+        batch=pipeline.prefetch_task(11,"C-1","reestr_contract_44_fz",procurement_id=19,
+            source_id=41,download_plan_callback=recorded.append,recovery=recovery)
+        self.assertEqual(batch.files,["/tmp/extracted.xlsx"])
+        pipeline.downloader.download_and_extract.assert_called_once()
+        self.assertEqual(pipeline.downloader.download_and_extract.call_args.args[1],[])
+        self.assertEqual(pipeline.downloader.download_and_extract.call_args.kwargs["retained_artifacts"],[retained])
+
+    def test_producer_retries_only_the_named_failed_recovery_and_keeps_history(self):
+        producer=S13V2QueueProducer()
+        recovery=plan((101,A))
+        recovery["retry_of_queue_id"]=88
+        crm,doc=MagicMock(),MagicMock()
+        crm.cursor.return_value.__enter__.return_value.fetchone.return_value=(3,"GOLD")
+        cur=doc.cursor.return_value.__enter__.return_value
+        cur.fetchone.side_effect=[None,{"id":7},None,{"id":88},{"id":99}]
+        row=dict(id=19,source_table="reestr_contract_44_fz",source_id=41,contract_number="C-1")
+        projection=dict(scope="primary_qualification.v2",accepted=True,final_preliminary_medal="GOLD")
+        with patch("src.services.s13_v2_queue_producer.psycopg2.connect",side_effect=[crm,doc]), \
+             patch("src.services.s13_v2_queue_producer.load_authority_one",return_value={}), \
+             patch("src.services.s13_v2_queue_producer.is_queue_eligible",return_value=True), \
+             patch("src.services.s13_v2_queue_producer.context_admission_fields",return_value={}):
+            result=producer.enqueue_accepted_primary_download(row,3,projection,recovery=recovery)
+        self.assertEqual(result["action"],"inserted")
+        self.assertEqual(result["queue_id"],99)
+        predecessor=next(call for call in cur.execute.call_args_list
+                         if "category_context->'stage4_recovery'->>'manifest_sha256'" in call.args[0])
+        self.assertEqual(predecessor.args[1],(88,19,SHA,"7"))
+        self.assertFalse(any("UPDATE document_processing_queue" in call.args[0]
+                             for call in cur.execute.call_args_list))
 
 
 if __name__ == "__main__":

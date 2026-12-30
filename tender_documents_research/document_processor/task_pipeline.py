@@ -109,11 +109,11 @@ class TaskPipeline:
                 retained_artifacts = []
             # Persist the exact selection under the live claim BEFORE any HTTP.
             download_plan_callback(plan)
-            if not links and plan['eligible_link_count']:
+            if not links and not retained_artifacts and plan['eligible_link_count']:
                 raise NoTargetDocumentsError('Target selection deferred: no selected document')
         else:
             links = self.downloader.get_links(contract_reg_number, table_source)
-        if not links:
+        if not links and not (recovery is not None and retained_artifacts):
             message = f"Нет ссылок документов для {contract_reg_number} в {table_source}"
             self.logger.warning(f"[{task_id}] {message}")
             raise NoDocumentLinksError(message)
