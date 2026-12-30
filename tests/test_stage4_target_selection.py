@@ -69,6 +69,34 @@ class TargetSelectionTests(unittest.TestCase):
         self.assertEqual([d["priority"] for d in plan["decisions"] if d["decision"] == "SELECTED"],
                          [1, 2, 3, 4, 5])
 
+    def test_project_abbreviations_with_spacing_and_punctuation_are_targets(self):
+        names = ["ПСД.pdf", "П.С.Д..pdf", "П Д.pdf", "Р.Д..docx", "СД.xlsx"]
+        selected, plan = self.selected(names, RoutingContext(title="Проектирование школы", okpd_code="71.12"))
+        self.assertEqual({item[1] for item in selected}, set(names))
+        self.assertTrue(all(
+            decision["reason"] == "PROJECT_DOCUMENTATION"
+            for decision in plan["decisions"] if decision["decision"] == "SELECTED"
+        ))
+
+    def test_generic_object_project_attachments_are_kept_as_low_priority_candidates(self):
+        names = ["ЛСР.xlsx", "Приложение 1.pdf", "Документация.docx", "Файл 1.xlsx",
+                 "Приложение 2", "Файл 3.exe"]
+        selected, plan = self.selected(names)
+        self.assertEqual({item[1] for item in selected},
+                         {"ЛСР.xlsx", "Приложение 1.pdf", "Документация.docx",
+                          "Файл 1.xlsx", "Приложение 2"})
+        generic = [d for d in plan["decisions"]
+                   if d["reason"] == "GENERIC_OBJECT_PROJECT_DOCUMENT"]
+        self.assertEqual(len(generic), 4)
+        self.assertTrue(all(d["decision"] == "SELECTED" and d["priority"] == 6 for d in generic))
+        self.assertEqual(plan["policy_version"], "STAGE4_TARGET_DOCUMENTS_V3")
+
+    def test_generic_attachments_are_not_selected_outside_object_project_contours(self):
+        selected, plan = self.selected(["Приложение 1.pdf", "Документация.docx"],
+                                       RoutingContext(title="Поставка офисной бумаги", okpd_code="17.12"))
+        self.assertEqual(selected, [])
+        self.assertEqual({d["reason"] for d in plan["decisions"]}, {"NO_TARGET_NAME_SIGNAL"})
+
     def test_opaque_archives_and_uncertain_names_reach_router(self):
         from tender_documents_research.document_processor.file_skip_list import should_skip_file
         self.assertFalse(should_skip_file(None))

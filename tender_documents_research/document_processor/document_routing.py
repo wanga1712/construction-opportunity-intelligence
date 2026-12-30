@@ -40,7 +40,7 @@ _COMPUTER_PATTERNS = (
 
 # Acquisition scope, not evidence or a product-category decision. Names are
 # metadata signals only; unselected documents remain unobserved.
-TARGET_SELECTION_VERSION = "STAGE4_TARGET_DOCUMENTS_V2"
+TARGET_SELECTION_VERSION = "STAGE4_TARGET_DOCUMENTS_V3"
 _ESTIMATE_TARGET = (
     r"смет", r"\b(?:лср|лсс|лс|оср|сср|ссрсс)\b",
     r"локальн[а-я]*\s+(?:расчет|смет)",
@@ -61,7 +61,10 @@ _PROJECT_TARGET = (
     r"проектно[\s-]*сметн[а-я]*\s+документац",
     r"проектн[а-я]*\s+документац",
     r"рабоч[а-я]*\s+документац",
-    r"\b(?:пд|рд)\b", r"пояснительн[а-я]*\s+записк",
+    # Procurement attachments often use these abbreviations by themselves,
+    # including punctuation/spacing variants (П.С.Д., П Д, Р.Д., СД).
+    r"\b(?:п\s*с\s*д|п\s*д|р\s*д|с\s*д)\b",
+    r"пояснительн[а-я]*\s+записк",
     r"график[а-я]*\s+производств[а-я]*\s+работ",
 )
 _TECH_TARGET = (
@@ -75,6 +78,12 @@ _SUPPORTED_DOCUMENT_EXTENSIONS = {
     ".pdf", ".xls", ".xlsx", ".xlsm", ".ods", ".doc", ".docx", ".odt",
     ".gsfx", ".csv", ".tsv",
 }
+_GENERIC_DOCUMENT_NAME = re.compile(
+    r"(?:приложени[ея]|документаци[яи]|документ(?:ы)?|файл|вложени[ея]|"
+    r"материал(?:ы)?|attachment|document|file)"
+    r"(?:\s+(?:\d+[а-яa-z]?|к|закупке|закупки|контракту|контракта|"
+    r"договору|договора|тендера|номер|no|дополнительн[а-я]*))*"
+)
 
 
 def _target_name(raw_name: str) -> str:
@@ -234,6 +243,7 @@ class DocumentRouter:
             project = self._has_any(name, _PROJECT_TARGET)
             tech = self._has_any(name, _TECH_TARGET)
             suffix = PurePath(raw_name.replace("\\", "/")).suffix.lower()
+            stem = _target_name(PurePath(raw_name.replace("\\", "/")).stem)
             native_estimate = suffix == ".gsfx"
             unsupported_archive = suffix in {".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".cab", ".z", ".001"}
             direct = mode == "computer_tz"
@@ -242,22 +252,34 @@ class DocumentRouter:
             target = priority is not None
             if direct:
                 target = spec or tech
+            generic_object_document = (
+                mode in {"construction_docs", "project_tz"}
+                and _GENERIC_DOCUMENT_NAME.fullmatch(stem) is not None
+                and (not suffix or suffix in _SUPPORTED_DOCUMENT_EXTENSIONS)
+            )
+            if generic_object_document and not direct and not target:
+                # Keep opaque but supported attachments in the object/project
+                # contour. Specific files retain higher priority.
+                target, priority = True, 6
             reason = (
                 "ESTIMATE" if estimate else "QUANTITY_OR_DEFECT_STATEMENT" if quantity else
                 "SPECIFICATION" if spec else "PROJECT_DOCUMENTATION" if project else
-                "TECHNICAL_REQUIREMENT" if tech else None
+                "TECHNICAL_REQUIREMENT" if tech else
+                "GENERIC_OBJECT_PROJECT_DOCUMENT" if generic_object_document else None
             )
             if native_estimate:
                 target, reason, priority = True, "NATIVE_ESTIMATE_GSFX", 1
             if unsupported_archive:
                 target, reason, priority = False, "UNSUPPORTED_ARCHIVE_FORMAT", None
-            elif not group and target and suffix not in _SUPPORTED_DOCUMENT_EXTENSIONS and not native_estimate:
+            elif (not group and target and suffix not in _SUPPORTED_DOCUMENT_EXTENSIONS
+                  and not native_estimate and not (generic_object_document and not suffix)):
                 target, reason, priority = False, "UNSUPPORTED_DOCUMENT_FORMAT", None
             row = dict(link=item, group=group, entry=entry, target=target,
                        tech=tech, unsupported_archive=unsupported_archive,
                        priority=priority,
                        review_required=not bool(raw_name.strip()) or
-                           not PurePath(raw_name.replace("\\", "/")).suffix,
+                           (not PurePath(raw_name.replace("\\", "/")).suffix
+                            and not generic_object_document),
                        reason=reason if target or unsupported_archive or reason == "UNSUPPORTED_DOCUMENT_FORMAT" else None)
             rows.append(row)
             if group:
