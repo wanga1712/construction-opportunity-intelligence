@@ -274,3 +274,12 @@ STATUS: BLOCKED — сетевой запрос штатным клиентом 
 - Один DOWNLOAD_ONLY consumer активен и простаивает; остальные четыре остановлены. На 2026-12-29 в S13_V2_DOWNLOAD_ONLY: 51 FAILED и 2 NO_LINKS; новых PENDING/PROCESSING нет. Повторы не запускались.
 - Фактический DSN EIS guard из окружения consumer не проходит аутентификацию: fe_sendauth: no password supplied. В окружении процесса отсутствуют S13_DOCUMENT_DB_USER и S13_DOCUMENT_DB_PASSWORD. Gate fail-closed, поэтому контрольный HTTP-запрос не был отправлен и сравнение параллелизма 1/2/5 не выполнялось.
 - Документированный PostgreSQL admin route для document_intelligence ограничен read-only; он не разрешает обходить или менять writer-аутентификацию. Требуется штатная конфигурация доступа существующей worker-роли, без выдачи новых прав и без публикации credentials. До её восстановления не повторять FAILED-задачи.
+
+
+## WIP-9.5 - Stage 5 parsing (2026-12-31)
+
+- Isolated Stage5 queue, producer, format adapters, prefilter and lease-fenced worker are prepared. Stage4 queue and runtime were not changed. Parser path does not invoke MatchEngine or category search.
+- Targeted tests: 8/8 passed against isolated PostgreSQL; py_compile passed. A bounded read-only pilot covered 12 distinct ready procurements (GSFX, XLS, XLSX, ODS, DOCX, DOC, PDF, ZIP, RAR): 9 TARGET_READY, 2 CONTAINER_ONLY, 1 NEEDS_OCR, no parse errors. Optional xlrd/odfpy were installed only under /var/tmp/stage5-extra-deps-20261231; Stage4 environment unchanged.
+- Current strict readiness snapshot: 614 procurement IDs / 21,629 completed V5 file rows. The reported 618 differs by four IDs and is not confirmed by the exact predicate. No production Stage5 tables/results or parsing writes exist.
+- Production DDL/deploy/start are blocked by absence of a documented authorized administrative DDL/deployment route. Do not alter the five Stage4 consumers. WIP-RECOVERY-01 remains DEFERRED.
+- Detailed checkpoint: [WIP-9.5 Stage5 parse queue](WIP_9_5_STAGE5_PARSE_QUEUE.md).

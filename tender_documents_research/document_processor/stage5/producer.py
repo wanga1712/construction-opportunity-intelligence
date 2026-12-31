@@ -1,0 +1,36 @@
+"""Enqueue only Stage4-ready procurements and completed V5 file artifacts."""
+from __future__ import annotations
+import hashlib,json
+from collections import defaultdict
+from typing import Any
+import psycopg2,psycopg2.extras
+from document_processor.backends.factory import _load_s13_dsn,STAGE4_ARTIFACT_GENERATION
+from document_processor.stage5.queue_repository import Stage5ParseQueueRepository
+SQL="""SELECT DISTINCT ON(q.procurement_id,df.id) q.procurement_id,q.research_prior_band,
+ df.id AS document_file_id,df.physical_download_key,df.canonical_source_document_id,
+ df.local_path,df.file_name,df.file_size_bytes,df.source_table,df.source_id,df.content_type
+ FROM public.document_processing_queue q JOIN public.document_files df ON df.procurement_id=q.procurement_id
+ WHERE q.pipeline_generation='S13_V2_DOWNLOAD_ONLY' AND q.status='COMPLETED'
+ AND q.category_context->>'documents_ready_for_parsing'='true'
+ AND df.pipeline_generation=%s AND df.download_status='COMPLETED'
+ AND df.local_path IS NOT NULL AND df.local_deleted_at IS NULL AND df.physical_download_key IS NOT NULL
+ ORDER BY q.procurement_id,df.id,q.id"""
+def collect_ready(dsn:dict[str,Any])->dict[int,dict]:
+    grouped={}
+    with psycopg2.connect(**dsn) as conn,conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(SQL,(STAGE4_ARTIFACT_GENERATION,))
+        for r in cur.fetchall():
+            pid=int(r["procurement_id"]);g=grouped.setdefault(pid,{"medal":r["research_prior_band"],"files":[]})
+            g["files"].append({"document_file_id":int(r["document_file_id"]),"physical_download_key":r["physical_download_key"],
+             "canonical_source_document_id":r["canonical_source_document_id"],"local_path":r["local_path"],"file_name":r["file_name"],
+             "file_size_bytes":r["file_size_bytes"],"source_table":r["source_table"],"source_id":r["source_id"],"content_type":r["content_type"]})
+    return grouped
+def enqueue_ready(dsn:dict[str,Any]|None=None)->dict[str,int]:
+    dsn=dsn or _load_s13_dsn();groups=collect_ready(dsn);repo=Stage5ParseQueueRepository(dsn)
+    out={"ready_procurements":len(groups),"ready_files":sum(len(g["files"]) for g in groups.values()),"created":0,"already_exists":0}
+    for pid,g in groups.items():
+        manifest=sorted(g["files"],key=lambda x:x["document_file_id"])
+        ident=[{"id":x["document_file_id"],"physical_key":x["physical_download_key"],"size":x["file_size_bytes"]} for x in manifest]
+        fp=hashlib.sha256(json.dumps(ident,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        result=repo.enqueue(pid,fp,manifest,g.get("medal"));out["created" if result["result"]=="CREATED" else "already_exists"]+=1
+    return out
