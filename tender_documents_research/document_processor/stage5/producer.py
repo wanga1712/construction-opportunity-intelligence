@@ -6,7 +6,7 @@ from typing import Any
 import psycopg2,psycopg2.extras
 from document_processor.backends.factory import _load_s13_dsn,STAGE4_ARTIFACT_GENERATION
 from document_processor.stage5.queue_repository import Stage5ParseQueueRepository
-SQL="""SELECT DISTINCT ON(q.procurement_id,df.id) q.procurement_id,q.research_prior_band,
+SQL="""SELECT DISTINCT ON(q.procurement_id,df.id) q.procurement_id,COALESCE(NULLIF(q.research_prior_band,''),NULLIF(q.category_context->>'primary_medal','')) AS research_prior_band,
  df.id AS document_file_id,df.physical_download_key,df.canonical_source_document_id,
  df.local_path,df.file_name,df.file_size_bytes,df.source_table,df.source_id,df.content_type
  FROM public.document_processing_queue q JOIN public.document_files df ON df.procurement_id=q.procurement_id
@@ -14,7 +14,7 @@ SQL="""SELECT DISTINCT ON(q.procurement_id,df.id) q.procurement_id,q.research_pr
  AND q.category_context->>'documents_ready_for_parsing'='true'
  AND df.pipeline_generation=%s AND df.download_status='COMPLETED'
  AND df.local_path IS NOT NULL AND df.local_deleted_at IS NULL AND df.physical_download_key IS NOT NULL
- ORDER BY q.procurement_id,df.id,q.id"""
+ ORDER BY q.procurement_id,df.id,(COALESCE(NULLIF(q.research_prior_band,''),NULLIF(q.category_context->>'primary_medal','')) IS NULL),q.id DESC"""
 def collect_ready(dsn:dict[str,Any])->dict[int,dict]:
     grouped={}
     with psycopg2.connect(**dsn) as conn,conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
