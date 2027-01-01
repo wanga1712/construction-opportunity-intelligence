@@ -802,7 +802,7 @@ def _daily_operations(as_of=None):
     parse_law_rows=_psql("crm",f"""
       WITH ids AS (
         SELECT 'incoming' kind,x id FROM unnest(ARRAY[{incoming_list}]::bigint[]) x
-        UNION ALL SELECT 'primary_pass',x id FROM unnest(ARRAY[{primary_pass_list}]::bigint[])
+        UNION ALL SELECT 'primary_pass',x id FROM unnest(ARRAY[{primary_pass_list}]::bigint[]) x
         UNION ALL SELECT 'completed',x id FROM unnest(ARRAY[{completed_list}]::bigint[]) x)
       SELECT ids.kind,CASE WHEN p.source_table LIKE '%44%' THEN '44' WHEN p.source_table LIKE '%223%' THEN '223' ELSE '?' END,count(DISTINCT ids.id)::text
       FROM ids LEFT JOIN crm_procurements p ON p.id=ids.id GROUP BY ids.kind,2

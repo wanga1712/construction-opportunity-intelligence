@@ -118,6 +118,8 @@ class MonitoringTests(unittest.TestCase):
         self.assertIn("status_u='QUEUED'",parse_sql)
         self.assertIn("DISTINCT ON (procurement_id",filename_sql)
         self.assertIn("metadata->>'file_name'",filename_sql)
+        parse_law_sql=query.call_args_list[6].args[1]
+        self.assertIn("unnest(ARRAY[81011]::bigint[]) x",parse_law_sql)
         self.assertIn("TARGET_READY",filename_sql)
         self.assertIn("CONTAINER_ONLY",filename_sql)
         self.assertIn("NON_TARGET",filename_sql)
