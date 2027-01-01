@@ -14,7 +14,7 @@ from document_processor.stage5.format_parsers import CsvParser, OdsParser, TsvPa
 from document_processor.stage5.prefilter import classify_content, classify_name
 from utils.logger_config import get_logger
 
-PARSER_VERSION = "stage5-v2"
+PARSER_VERSION = "stage5-v3"
 
 
 class Stage5Parser:

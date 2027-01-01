@@ -93,20 +93,23 @@ class Stage5ParseContractTests(unittest.TestCase):
     def test_result_metadata_persists_filename_for_cumulative_reporting(self):
         result=Stage5Parser._result(7,{"local_path":"/store/Смета.xlsx","file_name":"Смета.xlsx"},"a"*64,"TARGET_READY",{})
         self.assertEqual(result["metadata"]["file_name"],"Смета.xlsx")
-        self.assertEqual(result["parser_version"],"stage5-v2")
+        self.assertEqual(result["parser_version"],"stage5-v3")
 
     def test_parser_version_changes_queue_fingerprint(self):
         manifest=[{"document_file_id":1,"physical_download_key":"v5-a","file_size_bytes":42}]
         v1=manifest_fingerprint(manifest,"stage5-v1")
         v2=manifest_fingerprint(manifest,"stage5-v2")
+        v3=manifest_fingerprint(manifest,"stage5-v3")
         self.assertEqual(v2,manifest_fingerprint(manifest,"stage5-v2"))
         self.assertNotEqual(v1,v2)
+        self.assertNotEqual(v2,v3)
 
     def test_producer_excludes_already_resolved_current_version_files(self):
         self.assertIn("r.document_file_id=df.id", PRODUCER_SQL)
         self.assertIn("r.parser_version=%s", PRODUCER_SQL)
         self.assertNotIn("r.outcome IN", PRODUCER_SQL)
         self.assertIn("df.local_deleted_at IS NULL", PRODUCER_SQL)
+        self.assertIn("r.physical_download_key=df.physical_download_key", PRODUCER_SQL)
 
     def test_enqueue_does_not_duplicate_active_procurement(self):
         class Cursor:
@@ -129,9 +132,17 @@ class Stage5ParseContractTests(unittest.TestCase):
         self.assertIn("status IN ('QUEUED','PROCESSING')",connection.cursor_instance.calls[0][0])
 
     def test_unknown_content_is_retained_for_review(self):
-        self.assertEqual(classify_content("Общая информация", {})[0], "REVIEW_REQUIRED")
+        self.assertEqual(classify_content("\u041e\u0431\u0449\u0430\u044f \u0438\u043d\u0444\u043e\u0440\u043c\u0430\u0446\u0438\u044f", {})[0], "REVIEW_REQUIRED")
         self.assertEqual(
-            classify_content("Наименование | Количество | Цена", {1: {}, 2: {}, 3: {}})[0],
+            classify_content("\u041d\u0430\u0438\u043c\u0435\u043d\u043e\u0432\u0430\u043d\u0438\u0435 | \u041a\u043e\u043b\u0438\u0447\u0435\u0441\u0442\u0432\u043e | \u0426\u0435\u043d\u0430", {1: {}, 2: {}, 3: {}})[0],
+            "REVIEW_REQUIRED",
+        )
+        table_rows={
+            1:{"cells":[{"text":"\u041d\u0430\u0438\u043c\u0435\u043d\u043e\u0432\u0430\u043d\u0438\u0435"},{"text":"\u041a\u043e\u043b\u0438\u0447\u0435\u0441\u0442\u0432\u043e"},{"text":"\u0426\u0435\u043d\u0430"}]},
+            2:{"cells":[{"text":"\u0429\u0435\u0431\u0435\u043d\u044c"},{"text":"12"},{"text":"100"}]},
+        }
+        self.assertEqual(
+            classify_content("\u041d\u0430\u0438\u043c\u0435\u043d\u043e\u0432\u0430\u043d\u0438\u0435 | \u041a\u043e\u043b\u0438\u0447\u0435\u0441\u0442\u0432\u043e | \u0426\u0435\u043d\u0430", table_rows)[0],
             "TARGET_BY_CONTENT",
         )
 
@@ -181,7 +192,7 @@ class Stage5ParseContractTests(unittest.TestCase):
             _, params = cursor.calls[0]
             self.assertEqual(params[0:8], (
                 9001, 101, "v5:source:101", result["content_sha256"],
-                "TsvParser", "stage5-v2", result["outcome"], result["text_content"],
+                "TsvParser", "stage5-v3", result["outcome"], result["text_content"],
             ))
             self.assertEqual(params[8].adapted, result["structured_data"])
             self.assertEqual(params[9], str(path))

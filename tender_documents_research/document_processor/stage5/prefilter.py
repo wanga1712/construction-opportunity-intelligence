@@ -12,7 +12,23 @@ def classify_name(name:str, member_path:str|None=None)->str:
     if NON_TARGET.search(s):return "NON_TARGET_BY_NAME"
     return "UNKNOWN"
 def classify_content(text:str,line_meta:dict|None)->tuple[str,dict]:
-    markers=sorted(set(m.group(0).lower() for m in CONTENT.finditer(text or ""))); rows=len(line_meta or {})
-    if len(markers)>=2 or (rows>=3 and markers):return "TARGET_BY_CONTENT",{"content_markers":markers[:30],"table_rows":rows}
-    if not (text or "").strip() and not rows:return "UNDETERMINED",{"content_markers":[],"table_rows":0}
-    return "REVIEW_REQUIRED",{"content_markers":markers[:30],"table_rows":rows}
+    markers=sorted(set(m.group(0).lower() for m in CONTENT.finditer(text or "")))
+    # Parsers include plain prose lines in line_meta too. Count only records
+    # carrying actual extracted cells, and require a multi-row table before
+    # considering content markers evidence of a successful structured parse.
+    table_rows=[]
+    for row in (line_meta or {}).values():
+        if not isinstance(row,dict):
+            continue
+        cells=row.get("cells")
+        if isinstance(cells,list) and sum(
+            1 for cell in cells
+            if isinstance(cell,dict) and str(cell.get("text") or "").strip()
+        ) >= 2:
+            table_rows.append(row)
+    details={"content_markers":markers[:30],"table_rows":len(table_rows)}
+    if len(table_rows)>=2 and markers:
+        return "TARGET_BY_CONTENT",details
+    if not (text or "").strip() and not line_meta:
+        return "UNDETERMINED",details
+    return "REVIEW_REQUIRED",details

@@ -85,3 +85,12 @@ The kiosk and Stage5 source changes are prepared for publication. This checkpoin
 The kiosk daily processed count is based on fully completed distinct procurement IDs, with primary-pass completion kept as a separate handoff metric. The active file and attempt progress are shown independently. Stage5 document results preserve per-document outcome, partial data, source path, physical identity, hash, parser version, and retry/failure details. Post-success cleanup requires complete exact-manifest coverage plus persisted identity/hash checks; unresolved outcomes, symlinks, out-of-root files, active references, and mismatches are retained.
 
 The targeted Stage5 contract and kiosk tests passed 39/39, and changed Python modules passed py_compile. XLS/ODS test dependencies were placed in a temporary test-only target; the shared production venv used by Stage4 and Stage5 does not contain xlrd or odfpy. No live dependencies or workers were changed. Thus XLS/ODS extraction is validated in isolation but is not yet available in the shared production runtime. The latest source changes are prepared for publication; deployment is not claimed.
+
+
+## Parser-v3 and isolated dependency follow-up - 2027-01-01
+
+- Stage5-only runtime dependency path is /opt/CRM_Streamlit/tender_documents_research/.stage5-site-packages; it has xlrd 2.0.2 and odfpy 1.4.1. Stage4/shared venv was not changed.
+- TARGET_BY_CONTENT now requires actual extracted table rows (at least two non-empty cells in each of two rows) and content markers. Plain text/prose records in line metadata no longer qualify as successful structured extraction.
+- stage5-v3 forces the existing producer to consider a current V5 document again when no result for the physical key and v3 exists. The producer filters local_deleted_at IS NULL, so files removed after verified completion are not queued again.
+- Targeted acceptance: Stage5 contract 24/24 and kiosk monitoring 21/21; deployment hashes and live result progress are recorded in CURRENT_WIP.md. At the observed snapshot 46 v3 document results existed and the worker remained active.
+- Automatic cleanup is not enabled until v3 result completeness and a bounded cleanup verification pass. Stage4 and DB settings remain unchanged.

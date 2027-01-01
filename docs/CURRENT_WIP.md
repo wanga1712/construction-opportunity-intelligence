@@ -298,3 +298,12 @@ Stage5 changes now save each document result under the current lease, preserve p
 - XLS and ODS tests used xlrd/odfpy installed only in a temporary test target. The shared live runtime environment used by Stage4/Stage5 lacks both modules. They were not installed into the shared environment and no workers were restarted.
 - Per-document results retain outcome, source path, identity, content hash, parser version, partial extraction data, and retry/failure details. Resolved files are removed only after exact manifest/result completeness and persisted hash/identity checks; unresolved or unsafe files are retained.
 - Source changes are ready for publication; production deployment of these latest changes is not claimed.
+
+
+### WIP-9.5 Stage5 parser correction and runtime - 2027-01-01
+
+This entry supersedes the earlier notes claiming Stage5 XLS/ODS dependencies and the corrected parser were not deployed. The isolated package directory /opt/CRM_Streamlit/tender_documents_research/.stage5-site-packages contains xlrd 2.0.2 and odfpy 1.4.1 and is added only to the Stage5 systemd unit PYTHONPATH; the shared venv and Stage4 configuration remain unchanged.
+
+The parser content-success criterion now requires at least two extracted rows with at least two non-empty cells each, plus a content marker. Prose-only line metadata remains REVIEW_REQUIRED. Parser version is stage5-v3 so the existing producer schedules current V5 documents lacking a v3 result; it excludes files already marked locally deleted, preventing cleanup from causing requeue. The producer still uses the existing Stage5 queue and physical identity fence.
+
+At the latest bounded read-only DB snapshot, Stage5 jobs were 29 COMPLETED, 2 PROCESSING and 610 QUEUED (641 job rows / 614 distinct procurement IDs). Results included 46 stage5-v3 rows; automatic parsing remains active. Automatic cleanup is still disabled pending the complete v3-result and disk-cleanup acceptance gate. No Stage4 configuration or database settings changed.

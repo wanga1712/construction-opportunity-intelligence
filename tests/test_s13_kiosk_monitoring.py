@@ -80,7 +80,7 @@ class MonitoringTests(unittest.TestCase):
                     ["ocr_files","7","2"],["additional_files","4","3"],
                     ["unleased_processing","0","0"]]
         parse_law=[["incoming","44","3"],["incoming","223","1"],["completed","44","1"],["completed","223","1"]]
-        with patch.object(metrics,"_psql",side_effect=[crm_rows,docs_rows,law_rows,parse_rows,[["TOTAL","",12,4,5,2,3,2],["NAME","Смета.xlsx",4,2,3,0,1,0]],[],parse_law]) as query:
+        with patch.object(metrics,"_psql",side_effect=[crm_rows,docs_rows,law_rows,parse_rows,[["TOTAL","",12,4,5,2,3,2,0,0],["NAME","Смета.xlsx",4,2,3,0,1,0,0,0]],[],parse_law]) as query:
             got=metrics._daily_operations()
         self.assertEqual(got["stages"]["sync"]["crm_updates_existing"],7)
         self.assertEqual(got["stages"]["sync"]["source_updates_existing"],9)
@@ -96,7 +96,11 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(parse["incoming_law_split"],{"44":3,"223":1,"?":None})
         self.assertEqual(parse["file_name_effectiveness"]["total"]["documents"],12)
         self.assertEqual(parse["file_name_effectiveness"]["top"][0]["file_name"],"Смета.xlsx")
-        self.assertEqual(parse["file_name_effectiveness"]["top"][0]["resolved_percent"],75.0)
+        file_metric=parse["file_name_effectiveness"]["top"][0]
+        self.assertEqual(file_metric["target_ready"],3)
+        self.assertEqual(file_metric["container_only"],1)
+        self.assertEqual(file_metric["target_ready_percent"],75.0)
+        self.assertEqual(file_metric["resolved_percent"],100.0)
         crm_sql=query.call_args_list[0].args[1]
         doc_sql=query.call_args_list[1].args[1]
         law_sql=query.call_args_list[2].args[1]
@@ -115,6 +119,8 @@ class MonitoringTests(unittest.TestCase):
         self.assertIn("DISTINCT ON (procurement_id",filename_sql)
         self.assertIn("metadata->>'file_name'",filename_sql)
         self.assertIn("TARGET_READY",filename_sql)
+        self.assertIn("CONTAINER_ONLY",filename_sql)
+        self.assertIn("NON_TARGET",filename_sql)
 
     def test_daily_rollover_resets_day_counts_but_keeps_live_queue(self):
         def crm(new):
