@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import subprocess
 import tempfile
 import unittest
 import zipfile
+import os
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 from docx import Document
@@ -16,9 +19,10 @@ from tender_documents_research.document_processor.parsers.excel_parser import Ex
 from tender_documents_research.document_processor.parsers.odt_parser import OdtParser
 from tender_documents_research.document_processor.parsers.word_parser import WordParser
 from tender_documents_research.document_processor.stage5.format_parsers import CsvParser, OdsParser, TsvParser, XlsParser
-from tender_documents_research.document_processor.stage5.parser_service import Stage5Parser
+from tender_documents_research.document_processor.stage5.parser_service import Stage5Parser, process_claimed_job
 from tender_documents_research.document_processor.stage5.prefilter import classify_content, classify_name
 from tender_documents_research.document_processor.stage5.queue_repository import Stage5ParseQueueRepository
+from tender_documents_research.document_processor.stage5.producer import SQL as PRODUCER_SQL, manifest_fingerprint
 
 
 def make_odf(path: Path, content: str) -> None:
@@ -53,6 +57,76 @@ class Stage5ParseContractTests(unittest.TestCase):
         self.assertEqual(classify_name("Протокол заседания.pdf"), "NON_TARGET_BY_NAME")
         self.assertEqual(classify_name("ПСД локальная смета.pdf"), "TARGET_BY_NAME")
         self.assertEqual(classify_name("~$Смета.xlsx"), "NON_TARGET_BY_NAME")
+
+    def test_target_name_with_prose_is_not_successful_parse(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Локальная смета.docx"
+            document = Document()
+            document.add_paragraph("Общая информация о закупке без сметных таблиц")
+            document.save(path)
+            result = Stage5Parser().parse_file(
+                9005, {"document_file_id": 106, "physical_download_key": "v5-prose",
+                       "local_path": str(path), "file_name": path.name}
+            )
+            self.assertEqual(result["outcome"], "REVIEW_REQUIRED")
+            self.assertEqual(result["file_name"], path.name)
+
+    def test_cleanup_is_off_by_default_after_job_completion(self):
+        class Repo:
+            lease_seconds = 60
+            def heartbeat(self, *args): return True
+            def heartbeat_progress(self, *args): return True
+            def save_document_progress(self, *args): return True
+            def complete(self, *args): return True
+            def cleanup_persisted_file(self, *args): raise AssertionError("cleanup must stay disabled")
+
+        parser = Mock()
+        parser.logger = Mock()
+        parser.parse_file.return_value = {"document_file_id": 1, "outcome": "TARGET_READY"}
+        item = {"document_file_id": 1, "file_name": "a.xlsx"}
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("STAGE5_AUTO_CLEANUP", None)
+            self.assertTrue(process_claimed_job(
+                Repo(), parser, {"id": 1, "lease_token": "token", "procurement_id": 2, "file_manifest": [item]}
+            ))
+
+    def test_result_metadata_persists_filename_for_cumulative_reporting(self):
+        result=Stage5Parser._result(7,{"local_path":"/store/Смета.xlsx","file_name":"Смета.xlsx"},"a"*64,"TARGET_READY",{})
+        self.assertEqual(result["metadata"]["file_name"],"Смета.xlsx")
+        self.assertEqual(result["parser_version"],"stage5-v2")
+
+    def test_parser_version_changes_queue_fingerprint(self):
+        manifest=[{"document_file_id":1,"physical_download_key":"v5-a","file_size_bytes":42}]
+        v1=manifest_fingerprint(manifest,"stage5-v1")
+        v2=manifest_fingerprint(manifest,"stage5-v2")
+        self.assertEqual(v2,manifest_fingerprint(manifest,"stage5-v2"))
+        self.assertNotEqual(v1,v2)
+
+    def test_producer_excludes_already_resolved_current_version_files(self):
+        self.assertIn("r.document_file_id=df.id", PRODUCER_SQL)
+        self.assertIn("r.parser_version=%s", PRODUCER_SQL)
+        self.assertNotIn("r.outcome IN", PRODUCER_SQL)
+        self.assertIn("df.local_deleted_at IS NULL", PRODUCER_SQL)
+
+    def test_enqueue_does_not_duplicate_active_procurement(self):
+        class Cursor:
+            def __init__(self): self.calls=[]
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def execute(self, sql, params=None): self.calls.append((sql,params))
+            def fetchone(self): return (901,"QUEUED")
+        class Connection:
+            def __init__(self): self.cursor_instance=Cursor()
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def cursor(self): return self.cursor_instance
+        connection=Connection()
+        repository=Stage5ParseQueueRepository({})
+        repository._connect=lambda: connection
+        result=repository.enqueue(9006,"new-parser-fingerprint",[],"GOLD")
+        self.assertEqual(result,{"result":"ALREADY_EXISTS","job_id":901,"status":"QUEUED"})
+        self.assertEqual(len(connection.cursor_instance.calls),1)
+        self.assertIn("status IN ('QUEUED','PROCESSING')",connection.cursor_instance.calls[0][0])
 
     def test_unknown_content_is_retained_for_review(self):
         self.assertEqual(classify_content("Общая информация", {})[0], "REVIEW_REQUIRED")
@@ -107,7 +181,7 @@ class Stage5ParseContractTests(unittest.TestCase):
             _, params = cursor.calls[0]
             self.assertEqual(params[0:8], (
                 9001, 101, "v5:source:101", result["content_sha256"],
-                "TsvParser", "stage5-v1", result["outcome"], result["text_content"],
+                "TsvParser", "stage5-v2", result["outcome"], result["text_content"],
             ))
             self.assertEqual(params[8].adapted, result["structured_data"])
             self.assertEqual(params[9], str(path))
@@ -327,6 +401,7 @@ class Stage5ParseContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory); path=root/'bundle.zip'; path.write_bytes(b'validated archive')
             digest=hashlib.sha256(path.read_bytes()).hexdigest()
+            expected_bytes=0 if path.stat().st_nlink > 1 else path.stat().st_blocks * 512
             cursors=[]; repository=Stage5ParseQueueRepository({})
             repository._connect=lambda: FakeConnection(cursors)
             result={"procurement_id":9202,"document_file_id":304,
@@ -337,6 +412,10 @@ class Stage5ParseContractTests(unittest.TestCase):
             self.assertFalse(path.exists())
             self.assertTrue(any("UPDATE public.document_files SET local_deleted_at" in sql
                                 for cursor in cursors for sql,_ in cursor.calls))
+            cleanup_call=next((params for cursor in cursors for sql,params in cursor.calls
+                               if "UPDATE public.stage5_parse_results" in sql),None)
+            self.assertIsNotNone(cleanup_call)
+            self.assertEqual(json.loads(cleanup_call[0])["bytes_freed"],expected_bytes)
 
     def test_failed_attempt_persists_document_error_path_and_retry_state(self):
         class FakeCursor:

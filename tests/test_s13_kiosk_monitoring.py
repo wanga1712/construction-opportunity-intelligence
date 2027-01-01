@@ -80,7 +80,7 @@ class MonitoringTests(unittest.TestCase):
                     ["ocr_files","7","2"],["additional_files","4","3"],
                     ["unleased_processing","0","0"]]
         parse_law=[["incoming","44","3"],["incoming","223","1"],["completed","44","1"],["completed","223","1"]]
-        with patch.object(metrics,"_psql",side_effect=[crm_rows,docs_rows,law_rows,parse_rows,[],parse_law]) as query:
+        with patch.object(metrics,"_psql",side_effect=[crm_rows,docs_rows,law_rows,parse_rows,[["TOTAL","",12,4,5,2,3,2],["NAME","Смета.xlsx",4,2,3,0,1,0]],[],parse_law]) as query:
             got=metrics._daily_operations()
         self.assertEqual(got["stages"]["sync"]["crm_updates_existing"],7)
         self.assertEqual(got["stages"]["sync"]["source_updates_existing"],9)
@@ -94,10 +94,14 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual((parse["ocr_files"],parse["additional_files"]),(7,4))
         self.assertEqual(parse["law_split"],{"44":1,"223":1,"?":None})
         self.assertEqual(parse["incoming_law_split"],{"44":3,"223":1,"?":None})
+        self.assertEqual(parse["file_name_effectiveness"]["total"]["documents"],12)
+        self.assertEqual(parse["file_name_effectiveness"]["top"][0]["file_name"],"Смета.xlsx")
+        self.assertEqual(parse["file_name_effectiveness"]["top"][0]["resolved_percent"],75.0)
         crm_sql=query.call_args_list[0].args[1]
         doc_sql=query.call_args_list[1].args[1]
         law_sql=query.call_args_list[2].args[1]
         parse_sql=query.call_args_list[3].args[1]
+        filename_sql=query.call_args_list[4].args[1]
         self.assertIn("crm_updated_at",crm_sql)
         self.assertIn("source_updated_at",crm_sql)
         self.assertIn("primary.law.",crm_sql)
@@ -108,6 +112,9 @@ class MonitoringTests(unittest.TestCase):
         self.assertIn("stage5_parse_jobs",parse_sql)
         self.assertIn("stage5_parse_results",parse_sql)
         self.assertIn("status_u='QUEUED'",parse_sql)
+        self.assertIn("DISTINCT ON (procurement_id",filename_sql)
+        self.assertIn("metadata->>'file_name'",filename_sql)
+        self.assertIn("TARGET_READY",filename_sql)
 
     def test_daily_rollover_resets_day_counts_but_keeps_live_queue(self):
         def crm(new):
@@ -133,8 +140,8 @@ class MonitoringTests(unittest.TestCase):
                     ["fully_processed_total","2","2"],["primary_completed_total","2","2"],
                     ["ocr_files","0","0"],["additional_files","0","0"],["unleased_processing","0","0"]]
         parse_law=[["incoming","44","1"],["completed","44","1"]]
-        with patch.object(metrics,"_psql",side_effect=[crm(1),day1,[["44","1"]],parse_day1,[],parse_law,
-                                                        crm(0),day2,parse_day2,[],parse_law]) as query:
+        with patch.object(metrics,"_psql",side_effect=[crm(1),day1,[["44","1"]],parse_day1,[],[],parse_law,
+                                                        crm(0),day2,parse_day2,[],[],parse_law]) as query:
             first=metrics._daily_operations(datetime(2026,12,29,23,59,tzinfo=TZ))
             second=metrics._daily_operations(datetime(2026,12,30,0,1,tzinfo=TZ))
         self.assertEqual(first["date"],"2026-12-29")

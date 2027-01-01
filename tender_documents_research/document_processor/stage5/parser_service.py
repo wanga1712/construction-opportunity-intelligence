@@ -14,7 +14,7 @@ from document_processor.stage5.format_parsers import CsvParser, OdsParser, TsvPa
 from document_processor.stage5.prefilter import classify_content, classify_name
 from utils.logger_config import get_logger
 
-PARSER_VERSION = "stage5-v1"
+PARSER_VERSION = "stage5-v2"
 
 
 class Stage5Parser:
@@ -80,13 +80,12 @@ class Stage5Parser:
                 else:
                     text = parser.parse(path)
             content_class, details = classify_content(text, structured)
-            if content_class == "TARGET_BY_CONTENT":
+            if content_class == "TARGET_BY_CONTENT" or (suffix == ".gsfx" and bool(structured)):
                 outcome = "TARGET_READY"
             elif suffix == ".pdf" and (name_class == "TARGET_BY_NAME" or content_class == "UNDETERMINED"):
                 outcome = "NEEDS_OCR"
-            elif name_class == "TARGET_BY_NAME" and (text.strip() or structured):
-                outcome = "TARGET_READY"
             else:
+                # A promising filename is not evidence that parsing produced target data.
                 outcome = "REVIEW_REQUIRED"
             metadata = {"prefilter": name_class, **details}
             if suffix == ".gsfx" and not (text.strip() or structured):
@@ -111,6 +110,7 @@ class Stage5Parser:
         }
         return {
             "procurement_id": int(procurement_id),
+            "file_name": str(item.get("file_name") or Path(str(item.get("local_path") or "")).name),
             "document_file_id": item.get("document_file_id"),
             "physical_download_key": item.get("physical_download_key"),
             "content_sha256": sha or hashlib.sha256(b"").hexdigest(),
@@ -121,7 +121,7 @@ class Stage5Parser:
             "structured_data": structured or {},
             "source_path": item.get("local_path"),
             "archive_member_path": item.get("archive_member_path"),
-            "metadata": {"provenance": provenance, **metadata},
+            "metadata": {"provenance": provenance, "file_name": str(item.get("file_name") or Path(str(item.get("local_path") or "")).name), **metadata},
         }
 
 
@@ -186,7 +186,7 @@ def process_claimed_job(repository, parser: Stage5Parser, job: dict) -> bool:
                 str(detail), results=results,
             )
         completed = repository.complete(job["id"], job["lease_token"], results)
-        if completed:
+        if completed and os.getenv("STAGE5_AUTO_CLEANUP", "0").strip().lower() in {"1", "true", "yes"}:
             root = os.getenv("DOCUMENT_STORAGE_ROOT")
             for result in results:
                 try:

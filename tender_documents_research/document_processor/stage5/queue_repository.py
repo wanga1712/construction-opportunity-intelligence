@@ -19,6 +19,10 @@ class Stage5ParseQueueRepository:
         return self._progress_column
     def enqueue(self, procurement_id: int, fingerprint: str, manifest: list[dict], medal: str | None = None) -> dict:
         with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id,status FROM public.stage5_parse_jobs WHERE procurement_id=%s AND status IN ('QUEUED','PROCESSING') ORDER BY id DESC LIMIT 1", (int(procurement_id),))
+            active = cur.fetchone()
+            if active:
+                return {"result":"ALREADY_EXISTS","job_id":active[0],"status":active[1]}
             cur.execute("""INSERT INTO public.stage5_parse_jobs
               (procurement_id,input_fingerprint,file_manifest,medal,max_attempts)
               VALUES (%s,%s,%s,%s,%s) ON CONFLICT (procurement_id,input_fingerprint) DO NOTHING
@@ -202,6 +206,11 @@ class Stage5ParseQueueRepository:
         except (OSError,ValueError) as exc:
             return "RETAIN_PATH_CHECK_FAILED:"+type(exc).__name__
         with self._connect() as conn, conn.cursor() as cur:
+            try:
+                file_stat=resolved.stat()
+                bytes_freed=0 if file_stat.st_nlink > 1 else int(getattr(file_stat,"st_blocks",0) * 512)
+            except OSError:
+                return "RETAIN_PATH_CHECK_FAILED:OSError"
             cur.execute("SELECT has_column_privilege(current_user,'public.document_files','local_deleted_at','UPDATE')")
             if not cur.fetchone()[0]:
                 self._record_cleanup(cur,result,"BLOCKED_NO_DOCUMENT_FILES_UPDATE")
@@ -212,7 +221,7 @@ class Stage5ParseQueueRepository:
                 AND r.document_file_id=%s AND r.physical_download_key=%s
                 AND r.content_sha256=%s AND r.parser_version=%s
                 AND r.outcome IN ('TARGET_READY','NON_TARGET','CONTAINER_ONLY')
-              LIMIT 1""",(result["procurement_id"],file_id,physical_key,expected_sha,result.get("parser_version","stage5-v1")))
+              LIMIT 1""",(result["procurement_id"],file_id,physical_key,expected_sha,result.get("parser_version","stage5-v2")))
             if not cur.fetchone():
                 return "RETAIN_RESULT_NOT_CONFIRMED"
             cur.execute("""SELECT 1 FROM public.stage5_parse_jobs j
@@ -241,19 +250,19 @@ class Stage5ParseQueueRepository:
                 self._record_cleanup(cur,result,"DELETE_FAILED:"+type(exc).__name__)
             return "RETAIN_DELETE_FAILED"
         with self._connect() as conn,conn.cursor() as cur:
-            self._record_cleanup(cur,result,"DELETED")
+            self._record_cleanup(cur,result,"DELETED",bytes_freed=bytes_freed)
         return "DELETED"
 
     @staticmethod
-    def _record_cleanup(cur,result:dict,status:str)->None:
+    def _record_cleanup(cur,result:dict,status:str,bytes_freed:int=0)->None:
         cur.execute("""UPDATE public.stage5_parse_results
           SET metadata=jsonb_set(coalesce(metadata,'{}'::jsonb),'{cleanup}',%s::jsonb,true)
           WHERE id=(SELECT id FROM public.stage5_parse_results
             WHERE document_file_id=%s AND physical_download_key=%s AND content_sha256=%s
               AND parser_version=%s ORDER BY created_at DESC,id DESC LIMIT 1)""",
-          (json.dumps({"status":status},ensure_ascii=False),result.get("document_file_id"),
+          (json.dumps({"status":status,"bytes_freed":int(bytes_freed)},ensure_ascii=False),result.get("document_file_id"),
            result.get("physical_download_key"),result.get("content_sha256"),
-           result.get("parser_version","stage5-v1")))
+           result.get("parser_version","stage5-v2")))
 
     def stats(self)->dict[str,int]:
         with self._connect() as conn,conn.cursor() as cur:

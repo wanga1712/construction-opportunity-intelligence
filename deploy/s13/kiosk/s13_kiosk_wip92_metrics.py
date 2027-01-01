@@ -714,6 +714,37 @@ def _daily_operations(as_of=None):
     """
     parse_sql=parse_sql.replace("__DAILY_BOUNDS__",bounds_sql)
     parse_rows=_psql("document_intelligence",parse_sql,18)
+    filename_rows = _psql("document_intelligence", r"""
+      WITH latest AS (
+        SELECT DISTINCT ON (procurement_id,COALESCE(physical_download_key,
+                     'file:'||COALESCE(document_file_id::text,'result:'||id::text)))
+               procurement_id,upper(outcome) outcome,
+               COALESCE(NULLIF(metadata->>'file_name',''),
+                        NULLIF(regexp_replace(COALESCE(archive_member_path,source_path,''),'^.*/',''),''),
+                        '(без имени)') file_name
+        FROM stage5_parse_results
+        ORDER BY procurement_id,COALESCE(physical_download_key,
+                 'file:'||COALESCE(document_file_id::text,'result:'||id::text)),created_at DESC,id DESC
+      ), per_name AS (
+        SELECT file_name,count(*) documents,count(DISTINCT procurement_id) procurements,
+               count(*) FILTER (WHERE outcome IN ('TARGET_READY','NON_TARGET','CONTAINER_ONLY')) resolved,
+               count(*) FILTER (WHERE outcome='NEEDS_OCR') needs_ocr,
+               count(*) FILTER (WHERE outcome IN ('REVIEW_REQUIRED','UNSUPPORTED_FORMAT')) review,
+               count(*) FILTER (WHERE outcome IN ('MISSING_FILE','DAMAGED_FILE','PARSE_ERROR')) errors
+        FROM latest GROUP BY file_name
+      ), top_names AS (
+        SELECT * FROM per_name ORDER BY documents DESC,file_name LIMIT 25
+      )
+      SELECT 'TOTAL', '', count(*),count(DISTINCT procurement_id),
+             count(*) FILTER (WHERE outcome IN ('TARGET_READY','NON_TARGET','CONTAINER_ONLY')),
+             count(*) FILTER (WHERE outcome='NEEDS_OCR'),
+             count(*) FILTER (WHERE outcome IN ('REVIEW_REQUIRED','UNSUPPORTED_FORMAT')),
+             count(*) FILTER (WHERE outcome IN ('MISSING_FILE','DAMAGED_FILE','PARSE_ERROR'))
+      FROM latest
+      UNION ALL
+      SELECT 'NAME',file_name,documents,procurements,resolved,needs_ocr,review,errors FROM top_names
+      ORDER BY 1,3 DESC,2
+    """, 18)
     progress_rows = _psql("document_intelligence", """
       WITH active AS (
         SELECT j.id,j.procurement_id,j.file_manifest,j.heartbeat_at,a.started_at,
@@ -784,6 +815,17 @@ def _daily_operations(as_of=None):
           WHERE upper(a.status)='FAILED' AND a.finished_at>=b.s AND a.finished_at<b.e
         """,18)
         failed_today_ids={r[0] for r in fail_rows if r and r[0].isdigit()}
+    filename_total={"documents":0,"procurements":0,"resolved":0,"needs_ocr":0,"review":0,"errors":0}
+    filename_top=[]
+    for row in filename_rows:
+        if len(row)<8: continue
+        values=[int(x) if str(x).lstrip("-").isdigit() else 0 for x in row[2:8]]
+        item={"documents":values[0],"procurements":values[1],"resolved":values[2],"needs_ocr":values[3],"review":values[4],"errors":values[5]}
+        if row[0]=="TOTAL": filename_total=item
+        elif row[0]=="NAME":
+            item["file_name"]=row[1]
+            item["resolved_percent"]=round(100*values[2]/values[0],1) if values[0] else None
+            filename_top.append(item)
     parse={"incoming":pv.get("incoming_jobs",(None,None))[1],"incoming_jobs":pv.get("incoming_jobs",(None,None))[0],
            "completed":pv.get("fully_processed_today",(None,None))[1],"primary_pass_today":pv.get("completed_jobs",(None,None))[1],
            "completed_jobs_today":pv.get("completed_jobs",(None,None))[0],"fully_processed_today":pv.get("fully_processed_today",(None,None))[1],
@@ -803,6 +845,7 @@ def _daily_operations(as_of=None):
            "ocr_files":pv.get("ocr_files",(None,None))[0],"ocr_procurements":pv.get("ocr_files",(None,None))[1],
            "additional_files":pv.get("additional_files",(None,None))[0],"additional_procurements":pv.get("additional_files",(None,None))[1],
            "active_document":active_document,
+           "file_name_effectiveness":{"total":filename_total,"top":filename_top,"source":"latest stage5_parse_results per physical document; cumulative"},
            "active":True,"source":"stage5_parse_jobs (job statuses/timestamps/leases) and latest stage5_parse_results per physical document; all headline queue values are distinct CRM IDs, result details are document counts"}
     inactive={k:{"incoming":None,"completed":None,"law_split":None,"opening_balance":None,"working":None,"waiting":None,"errors":None,"excluded":None,"hold":None,"active":False,"source":"inactive; no current operation source"} for k in ("category","normalization","crm")}
     return {"date":day,"timezone":"Europe/Moscow","day_start":"00:00","day_end":"24:00","stages":{"sync":sync,"admission":admission,"primary":primary,"download":dl,"parse":parse,**inactive}}
