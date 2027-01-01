@@ -24,7 +24,7 @@ QUERIES = {
  "normalization": ("document_intelligence", "SELECT '__TOTAL__',count(*),count(DISTINCT procurement_id) FROM estimate_row_normalization_procurements WHERE upper(status) IN ('PENDING','QUEUED','RETRY','RUNNING','PROCESSING','IN_PROGRESS') UNION ALL SELECT upper(status),count(*),count(DISTINCT procurement_id) FROM estimate_row_normalization_procurements WHERE upper(status) IN ('PENDING','QUEUED','RETRY','RUNNING','PROCESSING','IN_PROGRESS','FAILED','ERROR','INVALID') GROUP BY status", True),
 }
 UNQUEUED = {
- "parse": "No separate parse queue exists in the inspected runtime; document results are terminal evidence, not an active queue.",
+ "parse": "Stage5 queue is stage5_parse_jobs; results are per-document rows in stage5_parse_results.",
  "crm": "No separate commercial projection queue is exposed; canonical cards/opportunities are read models, not active jobs.",
 }
 
@@ -144,6 +144,49 @@ def discover_and_poll(full_data=None) -> dict:
                     "observed_at":observed,"elapsed_ms":round((time.monotonic()-t)*1000)}
             except Exception as exc:
                 payload={"available":False,"signal_supported":True,"source":"document_processing_queue:S13_V2_DOWNLOAD_ONLY/DOWNLOAD_ONLY","error":type(exc).__name__,"elapsed_ms":round((time.monotonic()-t)*1000)}
+        elif stage == "parse":
+            parse_sql = """SELECT 'working',count(*),count(DISTINCT procurement_id)
+                FROM stage5_parse_jobs WHERE upper(status)='PROCESSING'
+                  AND lease_until>now() AND heartbeat_at>now()-interval '5 minutes'
+                UNION ALL SELECT 'unleased_processing',count(*),count(DISTINCT procurement_id)
+                FROM stage5_parse_jobs WHERE upper(status)='PROCESSING'
+                  AND NOT coalesce((lease_until>now() AND heartbeat_at>now()-interval '5 minutes'),false)
+                UNION ALL SELECT 'ready',count(*),count(DISTINCT procurement_id)
+                FROM stage5_parse_jobs WHERE upper(status)='QUEUED' AND available_at<=now()
+                UNION ALL SELECT 'delayed_retry',count(*),count(DISTINCT procurement_id)
+                FROM stage5_parse_jobs WHERE upper(status)='QUEUED' AND available_at>now()
+                UNION ALL SELECT 'waiting',count(*),count(DISTINCT procurement_id)
+                FROM stage5_parse_jobs WHERE upper(status)='QUEUED'
+                UNION ALL SELECT 'failed',count(*),count(DISTINCT procurement_id)
+                FROM stage5_parse_jobs WHERE upper(status)='FAILED'
+                UNION ALL SELECT 'active_total',count(*),count(DISTINCT procurement_id)
+                FROM stage5_parse_jobs WHERE upper(status) IN ('QUEUED','PROCESSING')
+                UNION ALL SELECT 'active_ids',0,count(DISTINCT procurement_id)
+                FROM stage5_parse_jobs WHERE upper(status) IN ('QUEUED','PROCESSING')"""
+            try:
+                rows=_rows("document_intelligence",parse_sql,12)
+                counts={r[0]:(int(r[1]),int(r[2])) for r in rows}
+                working=counts.get("working",(0,0)); unleased=counts.get("unleased_processing",(0,0))
+                ready=counts.get("ready",(0,0)); delayed=counts.get("delayed_retry",(0,0)); failed=counts.get("failed",(0,0))
+                total=counts.get("active_total",(0,0))
+                waiting=counts.get("waiting",(0,0))[1]
+                payload={"available":True,"signal_supported":True,
+                    "source":"stage5_parse_jobs; queue jobs and distinct CRM IDs reported separately",
+                    "queue_jobs":total[0],"unique_crm_ids":total[1],
+                    "working":working[1],"working_jobs":working[0],
+                    "waiting":waiting,"ready_jobs":ready[0],"ready_waiting":ready[1],
+                    "delayed_retries":delayed[1],"delayed_retry_jobs":delayed[0],
+                    "unleased_processing":unleased[0],"errors":failed[1],"failed_jobs":failed[0],
+                    "remaining":total[1],
+                    "statuses":[
+                      {"state":"PROCESSING_VALID_LEASE","jobs":working[0],"unique_crm_ids":working[1]},
+                      {"state":"PROCESSING_WITHOUT_VALID_LEASE","jobs":unleased[0],"unique_crm_ids":unleased[1]},
+                      {"state":"READY","jobs":ready[0],"unique_crm_ids":ready[1]},
+                      {"state":"DELAYED_RETRY","jobs":delayed[0],"unique_crm_ids":delayed[1]},
+                      {"state":"FAILED","jobs":failed[0],"unique_crm_ids":failed[1]}],
+                    "observed_at":observed,"elapsed_ms":round((time.monotonic()-t)*1000)}
+            except Exception as exc:
+                payload={"available":False,"signal_supported":True,"source":"stage5_parse_jobs","error":type(exc).__name__,"elapsed_ms":round((time.monotonic()-t)*1000)}
         elif q:
             try:
                 rows=_rows(q[0],q[1],12)

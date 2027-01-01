@@ -55,10 +55,12 @@ def append_table_row(
 
     cell_items: List[dict] = []
     for idx, text in enumerate(cleaned, start=1):
+        column_letter = _column_letter(idx)
         cell_items.append({
             "text": text,
-            "column_letter": _column_letter(idx),
-            "cell_address": f"col{idx}",
+            "column_index": idx,
+            "column_letter": column_letter,
+            "cell_address": f"{column_letter}{row_index}" if row_index is not None else f"col{idx}",
         })
 
     meta: Dict[str, Any] = {

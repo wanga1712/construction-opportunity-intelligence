@@ -1,6 +1,7 @@
 import subprocess
 import tempfile
 import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from utils.logger_config import get_logger
 
@@ -16,6 +17,52 @@ class DocParser:
 
     def __init__(self):
         self.logger = get_logger()
+
+    def parse_with_meta(self, path: Path):
+        """Extract legacy Word table cells through antiword's DocBook output."""
+        try:
+            result = subprocess.run(
+                ["antiword", "-x", "db", "-m", "UTF-8", str(path)],
+                capture_output=True, text=True, timeout=60,
+            )
+            if result.returncode == 0 and result.stdout.lstrip().startswith("<?xml"):
+                root = ET.fromstring(result.stdout)
+                text_parts, metadata = [], {}
+                row_index = 0
+                for row in root.iter():
+                    if row.tag.rsplit("}", 1)[-1] != "row":
+                        continue
+                    entries = [
+                        " ".join("".join(entry.itertext()).split())
+                        for entry in row.iter()
+                        if entry.tag.rsplit("}", 1)[-1] in {"entry", "td", "th"}
+                    ]
+                    if not entries or not any(entries):
+                        continue
+                    row_index += 1
+                    text_parts.append(" | ".join(entries))
+                    cells = []
+                    for column_index, value in enumerate(entries, 1):
+                        column = ""
+                        n = column_index
+                        while n:
+                            n, rem = divmod(n - 1, 26)
+                            column = chr(65 + rem) + column
+                        cells.append({
+                            "text": value, "column_index": column_index,
+                            "column_letter": column,
+                            "cell_address": f"{column}{row_index}",
+                        })
+                    metadata[row_index] = {
+                        "row_index": row_index, "cells": cells, "row_kind": "table",
+                    }
+                if metadata:
+                    return "\n".join(text_parts), metadata
+        except (FileNotFoundError, subprocess.TimeoutExpired, ET.ParseError):
+            pass
+        except Exception as exc:
+            self.logger.debug(f"DocParser: antiword table extraction failed for {path.name}: {exc}")
+        return self.parse(path), {}
 
     def parse(self, path: Path) -> str:
         self.logger.info(f"DocParser: parsing {path.name}...")

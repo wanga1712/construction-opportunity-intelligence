@@ -638,7 +638,172 @@ def _daily_operations(as_of=None):
     else:
         download_laws={"44":0,"223":0,"?":0}
     dl={"incoming":d.get("created"),"completed":d.get("completed_ready"),"law_split":{k:download_laws.get(k) for k in ("44","223","?")},"opening_balance":None,"working":d.get("working"),"waiting":d.get("waiting"),"delayed_retries":d.get("delayed"),"errors":d.get("errors_today"),"unresolved_prior_errors":d.get("errors_prior"),"excluded":d.get("excluded_today"),"hold":None,"source":"V2 DOWNLOAD_ONLY queue; created/completed timestamps; valid lease+heartbeat; Europe/Moscow day"}
-    parse={"incoming":None,"completed":None,"law_split":None,"opening_balance":None,"working":None,"waiting":None,"errors":None,"excluded":None,"hold":None,"active":False,"source":"UNKNOWN: no authoritative current parser handoff queue; daily ready downloads are not a full outstanding queue"}
+    parse_sql=r"""
+    WITH b AS (__DAILY_BOUNDS__),
+    jobs AS (
+      SELECT j.*,upper(j.status) status_u
+      FROM stage5_parse_jobs j
+    ),
+    processed_jobs AS (
+      SELECT j.* FROM jobs j
+      WHERE j.status_u='COMPLETED'
+        AND CASE WHEN jsonb_typeof(j.file_manifest)='array'
+                 THEN jsonb_array_length(j.file_manifest)>0 ELSE false END
+        AND NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(j.file_manifest)='array' THEN j.file_manifest ELSE '[]'::jsonb END
+          ) fm
+          WHERE fm->>'document_file_id' ~ '^[0-9]+$'
+            AND NOT EXISTS (
+              SELECT 1 FROM stage5_parse_results r
+              WHERE r.procurement_id=j.procurement_id
+                AND r.document_file_id=(fm->>'document_file_id')::bigint
+                AND r.physical_download_key IS NOT DISTINCT FROM fm->>'physical_download_key'
+            )
+        )
+    ),
+    latest_results AS (
+      SELECT DISTINCT ON (procurement_id,coalesce(physical_download_key,
+                    'file:'||coalesce(document_file_id::text,'result:'||id::text)))
+             procurement_id,document_file_id,physical_download_key,upper(outcome) outcome
+      FROM stage5_parse_results
+      ORDER BY procurement_id,coalesce(physical_download_key,
+               'file:'||coalesce(document_file_id::text,'result:'||id::text)),created_at DESC,id DESC
+    ),
+    result_flags AS (
+      SELECT procurement_id,count(*) result_files,
+             count(*) FILTER (WHERE outcome='NEEDS_OCR') ocr_files,
+             count(*) FILTER (WHERE outcome IN ('REVIEW_REQUIRED','UNSUPPORTED_FORMAT','MISSING_FILE','DAMAGED_FILE','PARSE_ERROR')) additional_files,
+             bool_or(outcome='NEEDS_OCR') needs_ocr,
+             bool_or(outcome IN ('REVIEW_REQUIRED','UNSUPPORTED_FORMAT','MISSING_FILE','DAMAGED_FILE','PARSE_ERROR')) needs_additional
+      FROM latest_results GROUP BY procurement_id
+    )
+    SELECT 'incoming_jobs',count(*),count(DISTINCT j.procurement_id) FROM jobs j,b WHERE j.created_at>=b.s AND j.created_at<b.e
+    UNION ALL SELECT 'incoming_id',0,j.procurement_id FROM jobs j,b WHERE j.created_at>=b.s AND j.created_at<b.e GROUP BY j.procurement_id
+    UNION ALL SELECT 'completed_jobs',count(*),count(DISTINCT j.procurement_id) FROM processed_jobs j,b WHERE j.completed_at>=b.s AND j.completed_at<b.e
+    UNION ALL SELECT 'completed_id',0,j.procurement_id FROM processed_jobs j,b WHERE j.completed_at>=b.s AND j.completed_at<b.e GROUP BY j.procurement_id
+    UNION ALL SELECT 'working',count(*),count(DISTINCT procurement_id) FROM jobs WHERE status_u='PROCESSING' AND lease_until>now() AND heartbeat_at>now()-interval '5 minutes'
+    UNION ALL SELECT 'unleased_processing',count(*),count(DISTINCT procurement_id) FROM jobs WHERE status_u='PROCESSING' AND NOT coalesce((lease_until>now() AND heartbeat_at>now()-interval '5 minutes'),false)
+    UNION ALL SELECT 'ready',count(*),count(DISTINCT procurement_id) FROM jobs WHERE status_u='QUEUED' AND available_at<=now()
+    UNION ALL SELECT 'delayed',count(*),count(DISTINCT procurement_id) FROM jobs WHERE status_u='QUEUED' AND available_at>now()
+    UNION ALL SELECT 'waiting',count(*),count(DISTINCT procurement_id) FROM jobs WHERE status_u='QUEUED'
+    UNION ALL SELECT 'backlog',count(*),count(DISTINCT procurement_id) FROM jobs WHERE status_u IN ('QUEUED','PROCESSING')
+    UNION ALL SELECT 'opening_backlog',count(*),count(DISTINCT j.procurement_id) FROM jobs j,b WHERE j.status_u IN ('QUEUED','PROCESSING') AND j.created_at<b.s
+    UNION ALL SELECT 'failed_terminal_today',count(*),count(DISTINCT j.procurement_id) FROM jobs j,b WHERE j.status_u='FAILED' AND j.updated_at>=b.s AND j.updated_at<b.e
+    UNION ALL SELECT 'failed_prior',count(*),count(DISTINCT j.procurement_id) FROM jobs j,b WHERE j.status_u='FAILED' AND j.updated_at<b.s
+    UNION ALL SELECT 'failed_attempt_today',count(*),count(DISTINCT j.procurement_id)
+      FROM stage5_parse_attempts a JOIN jobs j ON j.id=a.job_id,b
+      WHERE upper(a.status)='FAILED' AND a.finished_at>=b.s AND a.finished_at<b.e
+    UNION ALL SELECT 'fully_processed_today',count(*),count(DISTINCT j.procurement_id)
+      FROM processed_jobs j JOIN result_flags r USING (procurement_id),b
+      WHERE j.completed_at>=b.s AND j.completed_at<b.e
+        AND r.result_files>0 AND NOT coalesce(r.needs_ocr,false) AND NOT coalesce(r.needs_additional,false)
+    UNION ALL SELECT 'fully_processed_id',0,j.procurement_id
+      FROM processed_jobs j JOIN result_flags r USING (procurement_id),b
+      WHERE j.completed_at>=b.s AND j.completed_at<b.e
+        AND r.result_files>0 AND NOT coalesce(r.needs_ocr,false) AND NOT coalesce(r.needs_additional,false)
+      GROUP BY j.procurement_id
+    UNION ALL SELECT 'fully_processed_total',count(*),count(DISTINCT j.procurement_id)
+      FROM processed_jobs j JOIN result_flags r USING (procurement_id)
+      WHERE r.result_files>0
+        AND NOT coalesce(r.needs_ocr,false) AND NOT coalesce(r.needs_additional,false)
+    UNION ALL SELECT 'ocr_files',count(*),count(DISTINCT procurement_id) FROM latest_results WHERE outcome='NEEDS_OCR'
+    UNION ALL SELECT 'additional_files',count(*),count(DISTINCT procurement_id) FROM latest_results
+      WHERE outcome IN ('REVIEW_REQUIRED','UNSUPPORTED_FORMAT','MISSING_FILE','DAMAGED_FILE','PARSE_ERROR')
+    UNION ALL SELECT 'primary_completed_total',count(*),count(DISTINCT procurement_id) FROM processed_jobs
+    """
+    parse_sql=parse_sql.replace("__DAILY_BOUNDS__",bounds_sql)
+    parse_rows=_psql("document_intelligence",parse_sql,18)
+    progress_rows = _psql("document_intelligence", """
+      WITH active AS (
+        SELECT j.id,j.procurement_id,j.file_manifest,j.heartbeat_at,a.started_at,
+               to_jsonb(j)->'parse_progress' AS progress
+        FROM stage5_parse_jobs j
+        LEFT JOIN stage5_parse_attempts a
+          ON a.job_id=j.id AND a.attempt_number=j.attempt_count AND a.status='RUNNING'
+        WHERE upper(j.status)='PROCESSING' AND j.lease_until>now()
+          AND j.heartbeat_at>now()-interval '5 minutes'
+        ORDER BY j.heartbeat_at DESC,j.id DESC LIMIT 1
+      ), manifest_items AS (
+        SELECT a.id,a.procurement_id,a.heartbeat_at,a.started_at,a.progress,
+               item.value AS item,item.ordinality,
+               EXISTS (
+                 SELECT 1 FROM stage5_parse_results r
+                 WHERE r.document_file_id=(item.value->>'document_file_id')::bigint
+                   AND r.procurement_id=a.procurement_id
+                   AND (a.started_at IS NULL OR r.created_at>=a.started_at)
+               ) AS finished
+        FROM active a
+        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(a.file_manifest,'[]'::jsonb)) WITH ORDINALITY AS item(value,ordinality)
+      )
+      SELECT a.procurement_id::text,
+             COALESCE(NULLIF(a.progress->>'current_document_name',''),
+                      (SELECT mi.item->>'file_name' FROM manifest_items mi WHERE NOT mi.finished ORDER BY mi.ordinality LIMIT 1),''),
+             COALESCE(NULLIF(a.progress->>'current_document_file_id',''),
+                      (SELECT mi.item->>'document_file_id' FROM manifest_items mi WHERE NOT mi.finished ORDER BY mi.ordinality LIMIT 1),''),
+             COALESCE(NULLIF(a.progress->>'completed',''),(SELECT count(*)::text FROM manifest_items mi WHERE mi.finished),'0'),
+             COALESCE(NULLIF(a.progress->>'total',''),jsonb_array_length(COALESCE(a.file_manifest,'[]'::jsonb))::text,'0')
+      FROM active a
+    """, 10)
+    active_document = None
+    if progress_rows and len(progress_rows[0]) >= 5:
+        pr = progress_rows[0]
+        if pr[1]:
+            active_document = {
+                "procurement_id": int(pr[0]) if pr[0].isdigit() else None,
+                "name": pr[1],
+                "document_file_id": int(pr[2]) if pr[2].isdigit() else None,
+                "completed": int(pr[3]) if pr[3].isdigit() else 0,
+                "total": int(pr[4]) if pr[4].isdigit() else None,
+            }
+
+    pv={r[0]:(int(r[1]),int(r[2])) for r in parse_rows if len(r)>2 and r[0] not in ("incoming_id","completed_id","fully_processed_id") and r[1].lstrip("-").isdigit() and r[2].lstrip("-").isdigit()}
+    parse_incoming_ids=sorted({int(r[2]) for r in parse_rows if len(r)>2 and r[0]=="incoming_id" and r[2].isdigit()})
+    parse_completed_ids=sorted({int(r[2]) for r in parse_rows if len(r)>2 and r[0]=="completed_id" and r[2].isdigit()})
+    fully_processed_ids=sorted({int(r[2]) for r in parse_rows if len(r)>2 and r[0]=="fully_processed_id" and r[2].isdigit()})
+    incoming_list=",".join(map(str,parse_incoming_ids)) or "NULL"
+    completed_list=",".join(map(str,fully_processed_ids)) or "NULL"
+    primary_pass_list=",".join(map(str,parse_completed_ids)) or "NULL"
+    parse_law_rows=_psql("crm",f"""
+      WITH ids AS (
+        SELECT 'incoming' kind,x id FROM unnest(ARRAY[{incoming_list}]::bigint[]) x
+        UNION ALL SELECT 'primary_pass',x id FROM unnest(ARRAY[{primary_pass_list}]::bigint[])
+        UNION ALL SELECT 'completed',x id FROM unnest(ARRAY[{completed_list}]::bigint[]) x)
+      SELECT ids.kind,CASE WHEN p.source_table LIKE '%44%' THEN '44' WHEN p.source_table LIKE '%223%' THEN '223' ELSE '?' END,count(DISTINCT ids.id)::text
+      FROM ids LEFT JOIN crm_procurements p ON p.id=ids.id GROUP BY ids.kind,2
+    """,18)
+    lawsets={"incoming":{"44":None,"223":None,"?":None},"primary_pass":{"44":None,"223":None,"?":None},"completed":{"44":None,"223":None,"?":None}}
+    for row in parse_law_rows:
+        if len(row)>2 and row[0] in lawsets and row[2].isdigit(): lawsets[row[0]][row[1]]=int(row[2])
+    failed_today_ids=set()
+    if pv.get("failed_terminal_today",(0,0))[1] or pv.get("failed_attempt_today",(0,0))[1]:
+        fail_rows=_psql("document_intelligence",f"""
+          WITH b AS ({bounds_sql}), jobs AS (SELECT id,procurement_id,upper(status) status_u,updated_at FROM stage5_parse_jobs)
+          SELECT DISTINCT j.procurement_id FROM jobs j,b WHERE j.status_u='FAILED' AND j.updated_at>=b.s AND j.updated_at<b.e
+          UNION SELECT DISTINCT j.procurement_id FROM stage5_parse_attempts a JOIN jobs j ON j.id=a.job_id,b
+          WHERE upper(a.status)='FAILED' AND a.finished_at>=b.s AND a.finished_at<b.e
+        """,18)
+        failed_today_ids={r[0] for r in fail_rows if r and r[0].isdigit()}
+    parse={"incoming":pv.get("incoming_jobs",(None,None))[1],"incoming_jobs":pv.get("incoming_jobs",(None,None))[0],
+           "completed":pv.get("fully_processed_today",(None,None))[1],"primary_pass_today":pv.get("completed_jobs",(None,None))[1],
+           "completed_jobs_today":pv.get("completed_jobs",(None,None))[0],"fully_processed_today":pv.get("fully_processed_today",(None,None))[1],
+           "fully_processed_total":pv.get("fully_processed_total",(None,None))[1],
+           "primary_pass_total":pv.get("primary_completed_total",(None,None))[1],
+           "law_split":lawsets["completed"],"primary_pass_law_split":lawsets["primary_pass"],"incoming_law_split":lawsets["incoming"],
+           "opening_balance":pv.get("opening_backlog",(None,None))[1],
+           "working":pv.get("working",(None,None))[1],"working_jobs":pv.get("working",(None,None))[0],
+           "waiting":pv.get("waiting",(None,None))[1],
+           "ready_jobs":pv.get("ready",(None,None))[0],"delayed_jobs":pv.get("delayed",(None,None))[0],
+           "delayed_retries":pv.get("delayed",(None,None))[1],
+           "backlog":pv.get("backlog",(None,None))[1],"backlog_jobs":pv.get("backlog",(None,None))[0],
+           "unleased_processing_jobs":pv.get("unleased_processing",(None,None))[0],
+           "errors":len(failed_today_ids),"failed_attempts_today":pv.get("failed_attempt_today",(None,None))[0],
+           "terminal_failed_today":pv.get("failed_terminal_today",(None,None))[1],
+           "unresolved_prior_errors":pv.get("failed_prior",(None,None))[1],
+           "ocr_files":pv.get("ocr_files",(None,None))[0],"ocr_procurements":pv.get("ocr_files",(None,None))[1],
+           "additional_files":pv.get("additional_files",(None,None))[0],"additional_procurements":pv.get("additional_files",(None,None))[1],
+           "active_document":active_document,
+           "active":True,"source":"stage5_parse_jobs (job statuses/timestamps/leases) and latest stage5_parse_results per physical document; all headline queue values are distinct CRM IDs, result details are document counts"}
     inactive={k:{"incoming":None,"completed":None,"law_split":None,"opening_balance":None,"working":None,"waiting":None,"errors":None,"excluded":None,"hold":None,"active":False,"source":"inactive; no current operation source"} for k in ("category","normalization","crm")}
     return {"date":day,"timezone":"Europe/Moscow","day_start":"00:00","day_end":"24:00","stages":{"sync":sync,"admission":admission,"primary":primary,"download":dl,"parse":parse,**inactive}}
 

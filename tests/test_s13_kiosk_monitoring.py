@@ -70,7 +70,17 @@ class MonitoringTests(unittest.TestCase):
                    ["delayed","1"],["errors_today","1"],["errors_prior","46"],
                    ["excluded_today","2"],["completed_id","81001"],["completed_id","81002"]]
         law_rows=[["44","1"],["223","1"]]
-        with patch.object(metrics,"_psql",side_effect=[crm_rows,docs_rows,law_rows]) as query:
+        parse_rows=[["incoming_jobs","4","4"],["completed_jobs","2","2"],
+                    ["completed_id","81011","81011"],["working","1","1"],
+                    ["ready","2","2"],["delayed","1","1"],["waiting","3","3"],
+                    ["backlog","4","4"],["opening_backlog","2","2"],
+                    ["failed_terminal_today","0","0"],["failed_prior","1","1"],
+                    ["failed_attempt_today","0","0"],["fully_processed_today","1","1"],
+                    ["fully_processed_total","3","3"],["primary_completed_total","5","5"],
+                    ["ocr_files","7","2"],["additional_files","4","3"],
+                    ["unleased_processing","0","0"]]
+        parse_law=[["incoming","44","3"],["incoming","223","1"],["completed","44","1"],["completed","223","1"]]
+        with patch.object(metrics,"_psql",side_effect=[crm_rows,docs_rows,law_rows,parse_rows,[],parse_law]) as query:
             got=metrics._daily_operations()
         self.assertEqual(got["stages"]["sync"]["crm_updates_existing"],7)
         self.assertEqual(got["stages"]["sync"]["source_updates_existing"],9)
@@ -78,11 +88,16 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(got["stages"]["admission"]["excluded"],3)
         self.assertEqual(got["stages"]["primary"]["law_split"],{"44":31,"223":23,"?":None})
         self.assertEqual(got["stages"]["download"]["law_split"],{"44":1,"223":1,"?":None})
-        self.assertIsNone(got["stages"]["parse"]["waiting"])
-        self.assertIn("UNKNOWN",got["stages"]["parse"]["source"])
+        parse=got["stages"]["parse"]
+        self.assertEqual((parse["incoming"],parse["completed"],parse["primary_pass_today"],parse["fully_processed_today"]),(4,1,2,1))
+        self.assertEqual((parse["waiting"],parse["working"],parse["backlog"]),(3,1,4))
+        self.assertEqual((parse["ocr_files"],parse["additional_files"]),(7,4))
+        self.assertEqual(parse["law_split"],{"44":1,"223":1,"?":None})
+        self.assertEqual(parse["incoming_law_split"],{"44":3,"223":1,"?":None})
         crm_sql=query.call_args_list[0].args[1]
         doc_sql=query.call_args_list[1].args[1]
         law_sql=query.call_args_list[2].args[1]
+        parse_sql=query.call_args_list[3].args[1]
         self.assertIn("crm_updated_at",crm_sql)
         self.assertIn("source_updated_at",crm_sql)
         self.assertIn("primary.law.",crm_sql)
@@ -90,6 +105,9 @@ class MonitoringTests(unittest.TestCase):
         self.assertNotIn("parse_handoff",doc_sql)
         self.assertIn("unnest(ARRAY[81001,81002]",law_sql)
         self.assertNotIn("_event_journal",crm_sql+doc_sql)
+        self.assertIn("stage5_parse_jobs",parse_sql)
+        self.assertIn("stage5_parse_results",parse_sql)
+        self.assertIn("status_u='QUEUED'",parse_sql)
 
     def test_daily_rollover_resets_day_counts_but_keeps_live_queue(self):
         def crm(new):
@@ -102,7 +120,21 @@ class MonitoringTests(unittest.TestCase):
               ["completed_id","81001"]]
         day2=[["created","0"],["completed_ready","0"],["working","2"],["waiting","3"],
               ["delayed","1"],["errors_today","0"],["errors_prior","4"],["excluded_today","0"]]
-        with patch.object(metrics,"_psql",side_effect=[crm(1),day1,[["44","1"]],crm(0),day2]) as query:
+        parse_day1=[["incoming_jobs","1","1"],["completed_jobs","1","1"],["completed_id","81001","81001"],
+                    ["working","2","2"],["ready","2","2"],["delayed","1","1"],["waiting","3","3"],
+                    ["backlog","5","4"],["opening_backlog","4","3"],["failed_terminal_today","0","0"],
+                    ["failed_prior","4","4"],["failed_attempt_today","0","0"],["fully_processed_today","1","1"],
+                    ["fully_processed_total","2","2"],["primary_completed_total","2","2"],
+                    ["ocr_files","0","0"],["additional_files","0","0"],["unleased_processing","0","0"]]
+        parse_day2=[["incoming_jobs","0","0"],["completed_jobs","0","0"],["working","2","2"],
+                    ["ready","2","2"],["delayed","1","1"],["waiting","3","3"],["backlog","5","4"],
+                    ["opening_backlog","4","3"],["failed_terminal_today","0","0"],["failed_prior","4","4"],
+                    ["failed_attempt_today","0","0"],["fully_processed_today","0","0"],
+                    ["fully_processed_total","2","2"],["primary_completed_total","2","2"],
+                    ["ocr_files","0","0"],["additional_files","0","0"],["unleased_processing","0","0"]]
+        parse_law=[["incoming","44","1"],["completed","44","1"]]
+        with patch.object(metrics,"_psql",side_effect=[crm(1),day1,[["44","1"]],parse_day1,[],parse_law,
+                                                        crm(0),day2,parse_day2,[],parse_law]) as query:
             first=metrics._daily_operations(datetime(2026,12,29,23,59,tzinfo=TZ))
             second=metrics._daily_operations(datetime(2026,12,30,0,1,tzinfo=TZ))
         self.assertEqual(first["date"],"2026-12-29")
@@ -113,6 +145,8 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(second["stages"]["download"]["completed"],0)
         self.assertEqual((first["stages"]["download"]["working"],first["stages"]["download"]["waiting"]),(2,3))
         self.assertEqual((second["stages"]["download"]["working"],second["stages"]["download"]["waiting"]),(2,3))
+        self.assertEqual((first["stages"]["parse"]["completed"],second["stages"]["parse"]["completed"]),(1,0))
+        self.assertEqual((first["stages"]["parse"]["waiting"],second["stages"]["parse"]["waiting"]),(3,3))
         sqls=[call.args[1] for call in query.call_args_list]
         self.assertTrue(any("2026-12-29T00:00:00+03:00" in sql and "2026-12-30T00:00:00+03:00" in sql for sql in sqls))
         self.assertTrue(any("2026-12-30T00:00:00+03:00" in sql and "2026-12-31T00:00:00+03:00" in sql for sql in sqls))
@@ -129,6 +163,18 @@ class MonitoringTests(unittest.TestCase):
     def test_all_eight_stages_have_a_monitoring_classification(self):
         self.assertEqual(set(monitor.STAGES),set(("sync","admission","primary","download","parse","category","normalization","crm")))
         self.assertEqual(set(monitor.UNQUEUED),{"parse","crm"})
+
+    def test_stage5_monitoring_counts_waiting_ids_without_double_counting(self):
+        rows=[["working","1","1"],["unleased_processing","0","0"],["ready","2","2"],
+              ["delayed_retry","2","2"],["waiting","3","3"],["failed","1","1"],["active_total","5","4"],["active_ids","0","4"]]
+        with tempfile.TemporaryDirectory() as td, patch.object(monitor,"EVENT_DB",str(Path(td)/"events.sqlite3")), patch.object(monitor,"_rows",return_value=rows) as query:
+            payload=monitor.discover_and_poll()["stages"]["parse"]
+        self.assertTrue(payload["available"])
+        self.assertEqual(payload["waiting"],3)
+        self.assertEqual(payload["ready_waiting"]+payload["delayed_retries"],4)
+        self.assertEqual(payload["unique_crm_ids"],4)
+        self.assertTrue(any("stage5_parse_jobs" in call.args[1] for call in query.call_args_list))
+
     def test_base_schedule_counts(self):
         weekday=[datetime(2026,12,16,h,m,tzinfo=TZ) for h in range(24) for m in (0,15,30,45) if monitor.is_base_snapshot_time(datetime(2026,12,16,h,m,tzinfo=TZ))]
         weekend=[datetime(2026,12,19,h,m,tzinfo=TZ) for h in range(24) for m in (0,15,30,45) if monitor.is_base_snapshot_time(datetime(2026,12,19,h,m,tzinfo=TZ))]
