@@ -268,7 +268,16 @@ def stage_freshness(data, discovery, metrics_module=None):
     opening = freeze_daily_opening_balances(discovery, opening_day)
     daily_stages = (data.setdefault("daily_operations", {}).setdefault("stages", {}))
     for stage_name in STAGES:
-        daily_stages.setdefault(stage_name, {})["opening_balance"] = opening.get(stage_name)
+        stage_daily = daily_stages.setdefault(stage_name, {})
+        stage_daily["opening_balance"] = opening.get(stage_name)
+        opening_count = stage_daily.get("opening_balance")
+        new_today = stage_daily.get("incoming")
+        if (isinstance(opening_count, int) and not isinstance(opening_count, bool)
+                and isinstance(new_today, int) and not isinstance(new_today, bool)
+                and opening_count >= 0 and new_today >= 0):
+            stage_daily["incoming_total"] = opening_count + new_today
+        else:
+            stage_daily["incoming_total"] = None
     data["daily_operations"]["opening_balance_captured_for"] = opening_day
 
     # Refresh the cumulative pipeline workset from this same poll's source snapshot.

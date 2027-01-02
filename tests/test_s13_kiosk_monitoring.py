@@ -54,7 +54,8 @@ class MonitoringTests(unittest.TestCase):
         template=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13_kiosk_main.html").read_text()
         metrics_source=(Path(__file__).resolve().parents[1] / "deploy/s13/kiosk/s13_kiosk_wip92_metrics.py").read_text()
         self.assertIn("key==='parse'", template)
-        self.assertIn("const incomingNote=key==='sync'", template)
+        self.assertIn("Остаток: ", template)
+        self.assertIn("F(d.incoming_total)+incomingNote", template)
         self.assertIn("key==='primary'?['GOLD','SILVER','BRONZE','WOOD']", template)
         self.assertIn("const doneNote=key==='admission'", template)
         self.assertIn("d.delayed_retries", template)
@@ -303,6 +304,47 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(result["stage_accumulated"],{"sync":8,"admission":7,"primary":6,"download":5})
         self.assertEqual(result["primary"]["medals"],{"GOLD":2})
         self.assertEqual(result["events"]["pipeline"]["stages"],{"primary":{"arrived_today":1}})
+
+    def test_daily_incoming_volume_is_frozen_opening_balance_plus_new_arrivals(self):
+        stages = list(monitor.STAGES)
+        class FakeMetrics:
+            def __init__(self):
+                self.calls = 0
+            def refresh_daily_operations(self):
+                self.calls += 1
+                if self.calls == 1:
+                    values = {name: {"incoming": 20 + i} for i, name in enumerate(stages)}
+                else:
+                    values = {name: {"incoming": 0} for name in stages}
+                    values[stages[0]] = {"incoming": None}
+                return {"available": True, "date": "2027-01-02", "stages": values}
+
+        metrics_snapshot = FakeMetrics()
+        first_discovery = {"stages": {
+            name: {"available": True, "signal_supported": True, "remaining": 100 + i,
+                   "observed_at": "2027-01-02T00:01:00+03:00", "source": "test"}
+            for i, name in enumerate(stages)
+        }}
+        data = {}
+        first = monitor.stage_freshness(data, first_discovery, metrics_snapshot)
+        for i, name in enumerate(stages):
+            daily = first["daily_operations"]["stages"][name]
+            self.assertEqual(daily["incoming_total"], 120 + 2 * i)
+
+        later_discovery = {"stages": {
+            name: {"available": True, "signal_supported": True, "remaining": 70 + i,
+                   "observed_at": "2027-01-02T12:00:00+03:00", "source": "test"}
+            for i, name in enumerate(stages)
+        }}
+        second = monitor.stage_freshness(first, later_discovery, metrics_snapshot)
+        for i, name in enumerate(stages):
+            daily = second["daily_operations"]["stages"][name]
+            self.assertEqual(daily["opening_balance"], 100 + i)
+            if i == 0:
+                self.assertIsNone(daily["incoming_total"])
+            else:
+                self.assertEqual(daily["incoming"], 0)
+                self.assertEqual(daily["incoming_total"], 100 + i)
 
     def test_stage_freshness_refreshes_daily_operations_on_intermediate_poll(self):
         class FakeMetrics:
