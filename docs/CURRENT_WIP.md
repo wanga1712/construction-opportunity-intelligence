@@ -19,21 +19,25 @@ Counts and sizes come from distinct physical keys, not processing attempts. The 
 
 ## Implementation and live baseline
 
+Published commit: `eb8ab2345caf5a2e2dafa9408766d56f092e28ad` (canonical branch and origin agree). Production deployment is partial. Stage6 V2 and the kiosk read model/HTML are installed; Stage4/5 code is published but not yet loaded by their long-running workers.
+
 - Stage4 changes extend the existing router, skip list, downloader, archive validation and queue plan. Selection plans preserve per-document selected/deferred reason; supported archives and GSFX remain selected; V5 identity, EIS gate, backpressure and queue/DB wiring are unchanged.
 - Stage5 now performs whole-file content probes before exclusion. Name-only exclusion requires a complete text probe with no target signal; scans, unknown/unsupported formats and probe errors are retained. Target-positive filenames go directly to the full parser so they do not pay for a duplicate full-file read before parsing.
 - Stage6 source uses persisted Stage5 results, the CRM taxonomy loader, MatchEngine, negative phrases and existing match tables. A new V2 generation preserves old details. Exact matches must appear in source text; fuzzy evidence requires score >=88 and a populated source cell; stem-prefix fallback is rejected. Empty searches still write a per-result header and complete the procurement job. Source row index is stored only when supplied by Stage5 metadata.
-- Current production Stage6 service is active, but its runtime source hash differs from the prepared canonical V2 worker. It has completed 46 prior procurement jobs; the prior generation holds 2,009 result headers and 113,419 details, with many details lacking source-row indices. The V2 20-procurement quality preview exceeded six minutes of single-core work and was stopped as a transient read-only systemd job; no production Stage6 process or queue was stopped or changed. Real 20-procurement V2 acceptance, exact/fuzzy/brand/negative/false-positive review, historical backlog completion and automatic V2 intake remain open.
-- Focused Stage4/5 plus Stage6 evidence tests pass 89/89. Runtime verification still needs publication, targeted installs/restarts, automatic queue observation, measured cleanup, performance comparison and physical-screen confirmation. No changed code is deployed yet.
+- Stage6 V2 is running from the canonical worker in production under `S13_STAGE6_CATEGORY_SEARCH_V2`. Live DB evidence: 5 procurements completed, 41 pending; 118 result headers and 3,362 detail rows persisted. The service remains active. The 20-procurement V2 quality review and full historical backlog completion remain open.
+- The kiosk adapter, metrics and page are deployed. After a remote key-release correction, the physical display again renders all stage rows and four physical disks; page reload requests stopped. Disk telemetry includes model/capacity, mounts, space, read/write rates, and SMART/temperature when available. The kiosk service was not restarted.
+- Stage4 download-only workers and Stage5 remain active on their previous loaded code. Stage4 has 17 PROCESSING queue rows; Stage5 has one active procurement and 578 queued jobs. Their new code has not been loaded because a restart now could interrupt active work. Deployment and acceptance are pending a safe drain/rollout window. Cleanup byte delta and before/after performance comparison are unverified.
+- Focused Stage4/5 plus Stage6 evidence tests pass 89/89.
 
 ## Remaining acceptance
 
-1. Publish only the scoped WIP files on the canonical branch.
-2. Install Stage4/5 modules into the existing runtime and restart only affected Stage4 consumers and Stage5; install/restart Stage6 V2; deploy kiosk read-model/HTML.
-3. Validate 20 real procurements and confirm full target-row recall before accepting the prefilter; observe automated V2 backfill/new Stage5 intake.
-4. Confirm a successful post-deployment cleanup with a before/after `df` measurement and keep failed/incomplete files.
-5. Compare the kiosk physical screen with live metrics and physical disk telemetry; confirm Stage1–5 remain active and Stage7/8 remain off.
+1. Wait for a safe Stage4/Stage5 rollout window, then load the published modules and verify the actual services use them without discarding in-flight work.
+2. Complete the 20-procurement V2 review, including exact/fuzzy, brands, exclusions and false positives, with evidence linked to source rows; confirm no-match terminal handling.
+3. Observe Stage6 historical drain and automatic Stage5 intake through completion.
+4. Measure post-deployment cleanup and freed bytes; compare download/parse work and target-row recall with the pre-change baseline.
+5. Keep the currently stable kiosk view and verify Stage1?5 remain active and Stage7/8 remain off.
 
-# WIP-9.6 — CATEGORY SEARCH (2027-01-02; implementation in progress)
+# WIP-9.6 — CATEGORY SEARCH (superseded by WIP-9.6.1; historical status below)
 
 **Scope:** restore downstream Stage6 over persisted Stage5 results, audit the active CRM taxonomy and prior category-search branches, validate 20 real procurements, backfill completed Stage5 debt, enable automatic intake, update the kiosk disk readout, publish and deploy. Stage4/5 continue. Stage7/8 remain off. Do not modify PRIMARY medals.
 
