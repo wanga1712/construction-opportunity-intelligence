@@ -7,7 +7,7 @@ import psycopg2.extras
 from document_processor.backends.factory import _load_s13_dsn
 from document_processor.crm_taxonomy_loader import CrmTaxonomyLoader
 from document_processor.match_engine import MatchEngine
-GEN="S13_STAGE6_CATEGORY_SEARCH"
+GEN="S13_STAGE6_CATEGORY_SEARCH_V2"
 def connect(): return psycopg2.connect(**_load_s13_dsn())
 def taxonomy():
  snap=CrmTaxonomyLoader(contour_code="procurement").load_snapshot(); terms=defaultdict(list); neg={}
@@ -23,7 +23,7 @@ def enqueue(conn):
    WHERE j.status='COMPLETED' AND EXISTS(SELECT 1 FROM stage5_parse_results r WHERE r.procurement_id=j.procurement_id)
    GROUP BY j.procurement_id ON CONFLICT(procurement_id) DO UPDATE SET status='PENDING',requested_at=clock_timestamp(),updated_at=clock_timestamp(),last_error=NULL
    WHERE post_parse_category_jobs.status IN ('FAILED','ERROR') OR (post_parse_category_jobs.status='COMPLETED' AND EXISTS
-   (SELECT 1 FROM stage5_parse_results r WHERE r.procurement_id=EXCLUDED.procurement_id AND NOT EXISTS (SELECT 1 FROM document_matches dm WHERE dm.source_table='stage5_parse_results' AND dm.source_id=r.id AND dm.pipeline_generation='S13_STAGE6_CATEGORY_SEARCH')))""")
+   (SELECT 1 FROM stage5_parse_results r WHERE r.procurement_id=EXCLUDED.procurement_id AND NOT EXISTS (SELECT 1 FROM document_matches dm WHERE dm.source_table='stage5_parse_results' AND dm.source_id=r.id AND dm.pipeline_generation=%s)))""",(GEN,))
  conn.commit()
 def line_meta(raw):
  if not isinstance(raw,dict): return {}
@@ -44,11 +44,17 @@ def row_text(meta, detail):
   return " ".join(str(x.get("text","") if isinstance(x,dict) else x) for x in cells),extra
  return str(detail.get("row_data",{}).get("line","")),extra
 
-def single_word_evidence(phrase, text):
- words=phrase.lower().split()
- if len(words)!=1 or len(words[0])<=5: return True
- word=words[0]; stem=word[:max(4,int(len(word)*0.7))]
- return stem in text.lower()
+def qualified_evidence(phrase, text, detail, extra):
+ # Exact hits remain valid on text-only documents. Fuzzy hits need a real
+ # extracted table row; MatchEngine's stem fallback is too broad for categories.
+ method=str(detail.get("match_method") or "").upper()
+ if method=="EXACT":
+  return phrase.casefold() in text.casefold()
+ if method not in {"FUZZY_RATIO","FUZZY_TOKEN_SET"}:
+  return False
+ cells=extra.get("cells")
+ return (int(detail.get("score") or 0)>=88 and isinstance(cells,list)
+         and any((str(cell.get("text") or "").strip() if isinstance(cell,dict) else str(cell).strip()) for cell in cells))
 def preview(limit=20):
  conn=connect()
  try:
@@ -65,11 +71,11 @@ def preview(limit=20):
      for detail in engine.process_text(text,meta):
       m=dict(vars(detail)); rowtext,extra=row_text(meta,m)
       phrase=m.get('matched_term','').lower()
-      if not single_word_evidence(phrase,rowtext): continue
+      if not qualified_evidence(phrase,rowtext,m,extra): continue
       for t in terms.get(phrase,[]):
        if any(n.lower() in rowtext.lower() for n in negative.get((t.category_code,t.subcategory_code),[])): continue
        key=(t.category_code,t.subcategory_code); cats[key]=cats.get(key,0)+1
-       if len(samples)<3: samples.append({'document_file_id':d['document_file_id'],'outcome':d['outcome'],'category':t.category_code,'subcategory':t.subcategory_code,'term':t.phrase,'method':m.get('match_method'),'score':m.get('score'),'row':int(m.get('row_number') or 0),'source_row_index':extra.get('row_index'),'source_cells':cells if isinstance(cells,list) else m.get('row_data',{})})
+       if len(samples)<3: samples.append({'document_file_id':d['document_file_id'],'outcome':d['outcome'],'category':t.category_code,'subcategory':t.subcategory_code,'term':t.phrase,'method':m.get('match_method'),'score':m.get('score'),'row':int(m.get('row_number') or 0),'source_row_index':extra.get('row_index'),'source_cells':extra.get('cells') if isinstance(extra.get('cells'),list) else m.get('row_data',{})})
     out.append({'procurement_id':pid,'stage5_documents':len(docs),'category_subcategory_matches':len(cats),'matches':sum(cats.values()),'categories':sorted({x[0] for x in cats}),'samples':samples})
   return out
  finally: conn.close()
@@ -88,7 +94,7 @@ def process(conn,terms,negative):
    meta=line_meta(d['structured_data']);
    for detail in engine.process_text(d['text_content'] or '',meta):
     m=dict(vars(detail)); phrase=str(m.get('matched_term','')).lower(); rowtext,extra=row_text(meta,m); m.update(extra)
-    if not single_word_evidence(phrase,rowtext): continue
+    if not qualified_evidence(phrase,rowtext,m,extra): continue
     for t in terms.get(phrase,[]):
      if any(n.lower() in rowtext.lower() for n in negative.get((t.category_code,t.subcategory_code),[])): continue
      found.append((d,t,m))

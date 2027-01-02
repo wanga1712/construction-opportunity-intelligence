@@ -101,6 +101,9 @@ def _archive_group(raw_name: str) -> tuple[str | None, bool]:
         return "rar:" + match[1], int(match[2]) == 0
     if name.endswith(".rar"):
         return "rar:" + name[:-4], True
+    match = re.fullmatch(r"(.+)\.z(\d{2,})", name)
+    if match:
+        return "zip:" + match[1], False
     if name.endswith(".zip"):
         return "zip:" + name[:-4], True
     return None, False
@@ -388,6 +391,7 @@ class DocumentRouter:
         scoped = wanted | set(retained)
         found = {}
         rar_groups = {}
+        zip_groups = {}
         for item in eligible:
             if len(item) < 4:
                 raise ValueError("live target selection lacks source identity")
@@ -399,6 +403,8 @@ class DocumentRouter:
             group, entry = _archive_group(str(item[1] or ""))
             if group and group.startswith("rar"):
                 rar_groups.setdefault(group, []).append((pair, entry, str(item[1] or "").lower()))
+            elif group and group.startswith("zip:"):
+                zip_groups.setdefault(group, []).append((pair, entry, str(item[1] or "").lower()))
         if set(found) != scoped:
             raise ValueError("approved recovery identity missing from current eligible source links")
         for members in rar_groups.values():
@@ -425,6 +431,19 @@ class DocumentRouter:
                     start = 1 if any(".part" in name and name.endswith(".rar") for _, _, name in members) else 0
                     if sorted(numbers) != list(range(start, max(numbers) + 1)):
                         raise ValueError("recovery RAR set has missing volume numbers")
+        for members in zip_groups.values():
+            if not any(pair in scoped for pair, _, _ in members):
+                continue
+            names = [name for _, _, name in members]
+            numbers = [int(match.group(1)) for name in names
+                       if (match := re.search(r"\.z(\d{2,})$", name))]
+            if not numbers:
+                continue
+            if (not all(pair in scoped for pair, _, _ in members)
+                    or sum(entry for _, entry, _ in members) != 1
+                    or len(set(names)) != len(members)
+                    or sorted(numbers) != list(range(1, max(numbers) + 1))):
+                raise ValueError("recovery split ZIP set is split or missing volumes")
         decisions, proven = [], set()
         for decision in selection["decisions"]:
             item = dict(decision)

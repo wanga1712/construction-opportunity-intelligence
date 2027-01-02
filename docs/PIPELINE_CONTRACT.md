@@ -15,16 +15,16 @@ User-directed correction, 2027-01-02 (WIP-9.6). Stage6 is restored as an indepen
 
 Stage6 searches saved Stage5 text and structured rows, including search terms and brands, with exact/fuzzy MatchEngine behavior and subcategory exclusions. Results retain procurement, source Stage5 result/document and source row provenance. Queue retries must be idempotent by Stage5 result identity and preserve existing confirmation data. New completed Stage5 results re-open downstream search independently of download/parsing. Kiosk reports Stage6 debt and completion from `post_parse_category_jobs`.
 
-## Stage 4 contract requirements (approved direction; implementation pending)
+## Stage 4 contract requirements (WIP-9.6.1 implementation prepared; production acceptance pending)
 
 - Input: canonical CRM procurement ID, accepted applicable PRIMARY result, commercial eligibility and canonical document links. Do not require category_code, current category opportunity or a category job.
 - Acquisition: targeted documents before HTTP, using existing document routing and skip-list rules; estimates, quantity statements, specifications and applicable technical/project documents, not every attachment. Every supported ZIP/RAR archive surviving the baseline skip list is selected regardless of procurement mode, medal or separately named targets; retain incomplete/unsupported archive cases for review. Always select GSFX by extension; validate its native container integrity, preserve it intact for stage 5. Do not infer archive content or structured estimate completeness from a filename. Persist selection evidence; no automatic exhaustive fallback. Distinguish no eligible links from links present but no selected target. This is independent of product-category matching.
 - Output: verified downloaded artifact and durable file identity/metadata for the selected scope, or explicit no-links/failure/hold disposition. Reuse valid existing artifacts; retain evidence for intentional file retirement. Do not conflate stage-4 completion with full research completion.
 - Execution: existing downloader and persistence, with isolated DOWNLOAD_ONLY boundary, bounded claims and safe retries. The published legacy document worker combines download, parse and match; this is a known implementation gap, not permission to run all stages.
-- Acceptance: exact ID-level dry-run, staging evidence that download works without invoking stages 5 onward, idempotency, preserved history and prepared rollback. Production requires separate approval.
+- Acceptance: exact ID-level dry-run, staging evidence that download works without invoking stages 5 onward, idempotency, preserved history and prepared rollback. WIP-9.6.1 authorizes scoped publication and controlled deployment; production acceptance remains pending until runtime evidence is recorded in CURRENT_WIP.md.
 - Other stage owners, exact state names, transition predicates and schema changes must be verified in their own WIPs. Do not invent runtime state values in this document.
 
-The technical pipeline is distinct from commercial lifecycle, medal lineage and user-facing availability. Kiosk monitoring is observational, not business authority. Existing approved commercial timing and lifecycle rules remain applicable. This document changes target scope only; it does not deploy code, mutate databases, queues or services, or establish implementation success.
+The technical pipeline is distinct from commercial lifecycle, medal lineage and user-facing availability. Kiosk monitoring is observational, not business authority. Existing approved commercial timing and lifecycle rules remain applicable. WIP-9.6.1 implementation and deployment status is recorded in CURRENT_WIP.md; this contract alone does not establish runtime acceptance.
 
 ## Суточный учёт и перенос очередей киоска
 

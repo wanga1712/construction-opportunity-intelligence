@@ -11,7 +11,7 @@ from typing import Any
 from document_processor.parser_factory import ParserFactory
 from document_processor.pdf_processor import parse_pdf_incremental
 from document_processor.stage5.format_parsers import CsvParser, OdsParser, TsvParser, XlsParser
-from document_processor.stage5.prefilter import classify_content, classify_name
+from document_processor.stage5.prefilter import classify_content, classify_name, probe_file
 from utils.logger_config import get_logger
 
 PARSER_VERSION = "stage5-v3"
@@ -45,12 +45,26 @@ class Stage5Parser:
             name_class = classify_name(
                 str(item.get("file_name") or path.name), item.get("archive_member_path")
             )
-            if name_class == "NON_TARGET_BY_NAME":
-                return self._result(procurement_id, item, sha, "NON_TARGET",
-                                    {"prefilter": name_class})
             suffix = path.suffix.lower() or Path(
                 str(item.get("file_name") or "")
             ).suffix.lower()
+            # A positive filename signal already sends the document to the full
+            # parser. Probing the entire file first would read large workbooks
+            # and PDFs twice without changing that decision. Probe uncertain or
+            # name-excluded files before deciding whether a full parse is needed.
+            probe = (
+                {"complete": False, "reason": "TARGET_NAME_SENT_TO_FULL_PARSER"}
+                if name_class == "TARGET_BY_NAME"
+                else probe_file(path, suffix)
+            )
+            if name_class == "NON_TARGET_BY_NAME" and probe.get("complete") and not probe.get("has_target_markers"):
+                return self._result(
+                    procurement_id, item, sha, "NON_TARGET",
+                    {"prefilter": name_class,
+                     "quick_probe": probe,
+                     "decision": "CONFIRMED_NON_TARGET_NAME_AND_WHOLE_FILE_CONTENT"},
+                    parser_name="Stage5Prefilter",
+                )
             if suffix in {".zip", ".rar", ".7z"} or suffix.startswith(".part") or re.fullmatch(
                 r"\.(?:z\d{2,}|r\d{2,}|\d{3})", suffix
             ):
@@ -87,7 +101,7 @@ class Stage5Parser:
             else:
                 # A promising filename is not evidence that parsing produced target data.
                 outcome = "REVIEW_REQUIRED"
-            metadata = {"prefilter": name_class, **details}
+            metadata = {"prefilter": name_class, "quick_probe": probe, **details}
             if suffix == ".gsfx" and not (text.strip() or structured):
                 metadata["reason"] = "GSFX_NATIVE_PARSER_NO_DATA"
             return self._result(procurement_id, item, sha, outcome, metadata,

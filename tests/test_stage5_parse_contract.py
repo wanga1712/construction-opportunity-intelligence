@@ -20,7 +20,7 @@ from tender_documents_research.document_processor.parsers.odt_parser import OdtP
 from tender_documents_research.document_processor.parsers.word_parser import WordParser
 from tender_documents_research.document_processor.stage5.format_parsers import CsvParser, OdsParser, TsvParser, XlsParser
 from tender_documents_research.document_processor.stage5.parser_service import Stage5Parser, process_claimed_job
-from tender_documents_research.document_processor.stage5.prefilter import classify_content, classify_name
+from tender_documents_research.document_processor.stage5.prefilter import classify_content, classify_name, probe_file
 from tender_documents_research.document_processor.stage5.queue_repository import Stage5ParseQueueRepository
 from tender_documents_research.document_processor.stage5.producer import SQL as PRODUCER_SQL, manifest_fingerprint
 
@@ -52,6 +52,45 @@ class CaptureCursor:
 
 
 class Stage5ParseContractTests(unittest.TestCase):
+    def test_name_only_non_target_is_excluded_only_after_complete_content_probe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Протокол заседания.txt"
+            path.write_text("Решение комиссии по закупке", encoding="utf-8")
+            result = Stage5Parser().parse_file(
+                9007, {"document_file_id": 107, "physical_download_key": "v5-protocol",
+                       "local_path": str(path), "file_name": path.name}
+            )
+            self.assertEqual(result["outcome"], "NON_TARGET")
+            self.assertEqual(
+                result["metadata"]["decision"],
+                "CONFIRMED_NON_TARGET_NAME_AND_WHOLE_FILE_CONTENT",
+            )
+            self.assertTrue(result["metadata"]["quick_probe"]["complete"])
+
+    def test_name_only_non_target_with_target_content_is_retained(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Протокол заседания.txt"
+            path.write_text("Ведомость объемов работ\nНаименование работ; Количество; Единица измерения",
+                            encoding="utf-8")
+            result = Stage5Parser().parse_file(
+                9008, {"document_file_id": 108, "physical_download_key": "v5-protocol-target",
+                       "local_path": str(path), "file_name": path.name}
+            )
+            self.assertNotEqual(result["outcome"], "NON_TARGET")
+            self.assertTrue(result["metadata"]["quick_probe"]["has_target_markers"])
+
+    def test_scanned_pdf_without_text_layer_is_not_excluded_by_probe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Протокол заседания.pdf"
+            from PyPDF2 import PdfWriter
+            writer = PdfWriter()
+            writer.add_blank_page(width=100, height=100)
+            with path.open("wb") as stream:
+                writer.write(stream)
+            probe = probe_file(path, ".pdf")
+            self.assertFalse(probe["complete"])
+            self.assertEqual(probe["reason"], "NO_TEXT_LAYER")
+
     def test_generic_name_is_retained_and_admin_is_excluded(self):
         self.assertEqual(classify_name("Приложение 1.xlsx"), "UNKNOWN")
         self.assertEqual(classify_name("Протокол заседания.pdf"), "NON_TARGET_BY_NAME")

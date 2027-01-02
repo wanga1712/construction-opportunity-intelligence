@@ -128,7 +128,19 @@ class Downloader:
             raise RuntimeError(f"S13_V2 download base_dir must be under approved storage root: {base} not under {root}") from exc
         return root
 
-    def _is_reusable_local_path(self, path: Path) -> bool:
+    @staticmethod
+    def _is_recovery_split_zip_entry(name: str, names: List[str]) -> bool:
+        entry = re.fullmatch(r"(.+)\.zip", Path(name).name, re.IGNORECASE)
+        if not entry:
+            return False
+        stem = entry.group(1).casefold()
+        return any(
+            (volume := re.fullmatch(r"(.+)\.z(\d{2,})", Path(candidate).name, re.IGNORECASE))
+            and volume.group(1).casefold() == stem
+            for candidate in names
+        )
+
+    def _is_reusable_local_path(self, path: Path, *, multipart_volume: bool = False) -> bool:
         if not path.exists() or not path.is_file() or path.stat().st_size <= 0:
             return False
         approved_storage_root = getattr(self, "approved_storage_root", None)
@@ -138,7 +150,8 @@ class Downloader:
             except ValueError:
                 return False
         try:
-            multipart_volume = self._is_rar_part(path) or bool(re.search(r"\.z\d{2,}$", path.name.lower()))
+            multipart_volume = (multipart_volume or self._is_rar_part(path)
+                                or bool(re.search(r"\.z\d{2,}$", path.name.lower())))
             valid, reason = self.archive_extractor.validate_source_file(
                 path, multipart_volume=multipart_volume)
             if not valid:
@@ -148,14 +161,13 @@ class Downloader:
             self.logger.warning(f"Saved source file validation failed before reuse: {path.name}: {exc}")
             return False
 
-    def get_links(self, contract_reg_number: str, table_source: str) -> List[Tuple[str, Optional[str]]]:
-        """?????????? ?????? (url, file_name) ?? ??????? ??????????."""
+    def _get_links_with_skip_decisions(self, contract_reg_number: str, table_source: str):
         lookup = self.contract_locator.lookup(contract_reg_number, table_source)
         if not lookup.confirmed_ids:
             self.logger.debug(
                 f"???????? {contract_reg_number} ?? ?????? ?? ? ????? ???? ??????? ({lookup.fz_type})"
             )
-            return []
+            return [], []
 
         links_table = links_table_for_source(table_source)
         result = self.links_loader.load_for_contract(
@@ -172,30 +184,44 @@ class Downloader:
             f"???????? ??????: {len(result)} ??? ????????? {contract_reg_number} ?? {links_table}"
         )
 
-        result, skipped = filter_links(result)
+        result, skipped, skip_decisions = filter_links(result, include_decisions=True)
         if skipped > 0:
             self.logger.info(f"????????? {skipped} ??????????? ?????? ??? {contract_reg_number} (???????? {len(result)})")
-
         context = self._load_routing_context(contract_reg_number, table_source)
         prioritized = self.document_router.prioritize_links(result, context)
         decision = self.document_router.detect(context)
         self.logger.info(
             f"??????????? ??????? {contract_reg_number}: mode={decision.mode} reason={decision.reason} title={context.title[:120]}"
         )
-        return prioritized
+        return prioritized, skip_decisions
+
+    def get_links(self, contract_reg_number: str, table_source: str) -> List[Tuple[str, Optional[str]]]:
+        """Resolve links, apply the existing skip list, and prioritize retained links."""
+        links, _ = self._get_links_with_skip_decisions(contract_reg_number, table_source)
+        return links
 
     def plan_target_download(self, contract_reg_number: str, table_source: str, *, recovery=None,
                              include_retained: bool = False):
         """Read-only plan using the same resolver, skip list and router as stage 4."""
-        links = self.get_links(contract_reg_number, table_source)
+        links, skip_decisions = self._get_links_with_skip_decisions(contract_reg_number, table_source)
         context = self._load_routing_context(contract_reg_number, table_source)
         if recovery is not None:
             if (getattr(self.state_repo, 'pipeline_generation', None) != 'S13_V5_PHYSICAL_IDENTITY'
                     or getattr(self.state_repo, 'strict_download_identity', False) is not True):
                 raise RuntimeError('supplemental acquisition requires strict V5 storage')
-            return self.document_router.select_target_links(links, context, recovery=recovery,
-                                                              include_retained=include_retained)
-        return self.document_router.select_target_links(links, context)
+            recovery_result = self.document_router.select_target_links(
+                links, context, recovery=recovery, include_retained=include_retained)
+            if include_retained:
+                selected, plan, retained = recovery_result
+            else:
+                selected, plan = recovery_result
+                retained = []
+        else:
+            selected, plan = self.document_router.select_target_links(links, context)
+            retained = []
+        plan["decisions"].extend(skip_decisions)
+        plan["skip_list_excluded_count"] = len(skip_decisions)
+        return (selected, plan, retained) if recovery is not None and include_retained else (selected, plan)
 
     def _load_routing_context(self, contract_reg_number: str, table_source: str) -> RoutingContext:
         sql = f"""
@@ -328,6 +354,8 @@ class Downloader:
 
         file_identity_map = {}
         source_dirs = self._link_storage_dirs(task_dir, effective_links)
+        recovery_names = [str(item[1] or "") for item in effective_links]
+        recovery_names.extend(str(item["link"][1] or "") for item in (retained_artifacts or []))
 
         # Этап 1: скачиваем ВСЕ файлы (без распаковки) в каталог физического источника.
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -342,7 +370,8 @@ class Downloader:
                     self._process_single_link,
                     task_id, source_dir, url, db_file_name,
                     tender_id, table_source, remote_dir, safe_prefix, resolved_source_id,
-                    canonical_id, phys_key
+                    canonical_id, phys_key,
+                    self._is_recovery_split_zip_entry(str(db_file_name or ""), recovery_names)
                 ), url))
 
             for future, source_url in futures:
@@ -382,7 +411,10 @@ class Downloader:
                     or status_row[5] != url_hash):
                 raise RuntimeError("retained V5 identity/status no longer matches approved manifest")
             retained_path = Path(status_row[1] or "")
-            if not self._is_reusable_local_path(retained_path):
+            retained_is_split_entry = self._is_recovery_split_zip_entry(
+                str(name or ""), recovery_names)
+            if not self._is_reusable_local_path(
+                    retained_path, multipart_volume=retained_is_split_entry):
                 raise RuntimeError("retained V5 artifact path or content is not reusable")
             digest = hashlib.sha256()
             with retained_path.open("rb") as stream:
@@ -399,6 +431,10 @@ class Downloader:
         # in a temporary directory instead of merging source files.
         verified_rar_groups = self._verified_duplicate_multipart_rar_groups(raw_files)
         recovery_rar_groups = self._verified_recovery_multipart_rar_groups(raw_files)
+        recovery_zip_groups = self._verified_recovery_multipart_zip_groups(raw_files)
+        recovery_zip_volumes = {
+            volume for entry, volumes in recovery_zip_groups.items() for volume in volumes if volume != entry
+        }
         for f in raw_files:
             canonical_id, phys_key, u_hash, parent_url = file_identity_map.get(str(f), (None, None, None, None))
             parent_identity = {}
@@ -414,9 +450,10 @@ class Downloader:
                 extraction_source = f
                 temporary_group = None
                 try:
-                    companions = recovery_rar_groups.get(f) or verified_rar_groups.get(f)
+                    companions = (recovery_rar_groups.get(f) or verified_rar_groups.get(f)
+                                  or recovery_zip_groups.get(f))
                     if companions:
-                        temporary_group = tempfile.TemporaryDirectory(prefix=".rar-verified-", dir=str(f.parent))
+                        temporary_group = tempfile.TemporaryDirectory(prefix=".archive-verified-", dir=str(f.parent))
                         group_dir = Path(temporary_group.name)
                         for volume in companions:
                             temp_name = self._recovery_rar_temp_name(f.name, volume.name)
@@ -432,7 +469,6 @@ class Downloader:
                         temporary_group.cleanup()
                 if extracted:
                     extracted_paths.extend(extracted)
-                    files.extend(extracted)
                     self.logger.info(f"[{task_id}] Распаковано из {f.name}: {len(extracted)} файлов")
                     if tender_id is not None and table_source and self.state_repo:
                         if f in retained_by_path:
@@ -480,6 +516,7 @@ class Downloader:
                                 tender_id, table_source, logical_member_name, child_hash, True, None, local_path=child,
                                 **child_identity
                             )
+                            files.append(child)
                 else:
                     error_message = f"archive extraction failed: {f.name}"
                     self.logger.warning(
@@ -571,6 +608,9 @@ class Downloader:
             names = [path.name.lower() for path, _ in members]
             if stem.startswith("classic:"):
                 companions = [path for path, _ in members if re.search(r"\.r\d{2}$", path.name.lower())]
+                # Separate standalone archives can share a basename while retaining
+                # different V5 physical identities. Only group classic RAR when a
+                # numbered companion proves that the files are one volume set.
                 if not companions:
                     continue
             if len(entries) != 1 or len(set(names)) != len(names):
@@ -580,6 +620,36 @@ class Downloader:
                 if numbers != list(range(1,max(numbers)+1)):
                     raise ValueError("recovery multipart RAR set has missing volumes")
             result[entries[0]] = [path for path,_ in members]
+        return result
+
+    @staticmethod
+    def _verified_recovery_multipart_zip_groups(raw_files: List[Path]) -> dict[Path, list[Path]]:
+        """Group a complete retained/acquired split-ZIP set by exact filename stem."""
+        groups: dict[str, dict[str, list[tuple[Path, int | None]]]] = {}
+        for path in raw_files:
+            name = path.name
+            volume = re.fullmatch(r"(.+)\.z(\d{2,})", name, re.IGNORECASE)
+            entry = re.fullmatch(r"(.+)\.zip", name, re.IGNORECASE)
+            if volume:
+                stem, number = volume.group(1).casefold(), int(volume.group(2))
+                groups.setdefault(stem, {"entries": [], "volumes": []})["volumes"].append((path, number))
+            elif entry:
+                stem = entry.group(1).casefold()
+                groups.setdefault(stem, {"entries": [], "volumes": []})["entries"].append((path, None))
+
+        result: dict[Path, list[Path]] = {}
+        for members in groups.values():
+            volumes = members["volumes"]
+            entries = members["entries"]
+            if not volumes or not entries:
+                continue
+            numbers = sorted(number for _, number in volumes if number is not None)
+            if (len(entries) != 1 or len(numbers) != len(volumes)
+                    or len(set(numbers)) != len(numbers)):
+                raise ValueError("recovery multipart ZIP set is ambiguous")
+            if numbers != list(range(1, max(numbers) + 1)):
+                raise ValueError("recovery multipart ZIP set has missing volumes")
+            result[entries[0][0]] = [path for path, _ in sorted(volumes, key=lambda item: item[1])] + [entries[0][0]]
         return result
 
     @staticmethod
@@ -644,12 +714,45 @@ class Downloader:
 
         return False
 
+    @staticmethod
+    def _bounded_local_filename(name: str, max_bytes: int = 180) -> str:
+        """Keep the on-disk component portable while preserving extension and identity metadata."""
+        import hashlib
+        cleaned = str(name or "unknown_file")
+        if len(cleaned.encode("utf-8")) <= max_bytes:
+            return cleaned
+
+        lower = cleaned.lower()
+        multipart = re.search(r"(\.part0*\d+\.rar)$", lower)
+        rar_volume = re.search(r"(\.r\d{2,})$", lower)
+        suffix_len = len(multipart.group(1)) if multipart else (len(rar_volume.group(1)) if rar_volume else 0)
+        if not suffix_len:
+            suffix = Path(cleaned).suffix
+            suffix_len = len(suffix) if len(suffix.encode("utf-8")) <= 24 else 0
+        stem = cleaned[:-suffix_len] if suffix_len else cleaned
+        suffix_text = cleaned[-suffix_len:] if suffix_len else ""
+        digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:12]
+        trailer = f"_{digest}{suffix_text}"
+        budget = max_bytes - len(trailer.encode("utf-8"))
+        if budget < 1:
+            raise ValueError("max_bytes is too small for a stable local filename")
+        prefix_chars = []
+        used = 0
+        for char in stem:
+            width = len(char.encode("utf-8"))
+            if used + width > budget:
+                break
+            prefix_chars.append(char)
+            used += width
+        return "".join(prefix_chars).rstrip(" ._") + trailer
+
     def _process_single_link(self, task_id: int, task_dir: Path, url: str, db_file_name: Optional[str],
                              tender_id: Optional[int], table_source: Optional[str],
                              remote_dir: Optional[str], safe_prefix: Optional[str],
                              source_id: Optional[int] = None,
                              canonical_source_document_id: Optional[int] = None,
-                             physical_download_key: Optional[str] = None) -> Tuple[List[Path], Optional[DownloadFailure], Optional[int], Optional[str], Optional[str]]:
+                             physical_download_key: Optional[str] = None,
+                             recovery_split_zip_entry: bool = False) -> Tuple[List[Path], Optional[DownloadFailure], Optional[int], Optional[str], Optional[str]]:
         # V5 passes an isolated directory for each physical source. The HTTP client
         # writes directly into it, so create it before the request can complete.
         task_dir.mkdir(parents=True, exist_ok=True)
@@ -657,6 +760,7 @@ class Downloader:
 
         url_derived_name = self.http_client.sanitize_name(self.http_client.predict_filename(url))
         safe_predicted = self.http_client.sanitize_name(db_file_name) if db_file_name else url_derived_name
+        local_filename = self._bounded_local_filename(safe_predicted)
 
         import hashlib
         url_hash = hashlib.sha256(url.encode('utf-8')).hexdigest()
@@ -687,7 +791,7 @@ class Downloader:
                 )
             if check_status == "COMPLETED":
                 if os.getenv("REPROCESS_COMPLETED") != "1":
-                    target_path = Path(status_row[1]) if len(status_row) > 1 and status_row[1] else task_dir / safe_predicted
+                    target_path = Path(status_row[1]) if len(status_row) > 1 and status_row[1] else task_dir / local_filename
                     physical_matches = (
                         len(status_row) < 3
                         or status_row[2] == physical_download_key
@@ -695,12 +799,13 @@ class Downloader:
                             and status_row[4] == canonical_source_document_id)
                     )
                     path_unambiguous = len(status_row) < 4 or not status_row[3]
-                    if self._is_reusable_local_path(target_path) and physical_matches and path_unambiguous:
+                    if self._is_reusable_local_path(
+                            target_path, multipart_volume=recovery_split_zip_entry) and physical_matches and path_unambiguous:
                         # Reuse an existing durable artifact without another HTTP request,
                         # but relocate a legacy flat path into its physical source directory.
                         if target_path.resolve().parent != task_dir.resolve():
                             task_dir.mkdir(parents=True, exist_ok=True)
-                            keyed_path = task_dir / safe_predicted
+                            keyed_path = task_dir / local_filename
                             if target_path.resolve() != keyed_path.resolve():
                                 shutil.copy2(target_path, keyed_path)
                             target_path = keyed_path
@@ -746,10 +851,10 @@ class Downloader:
                 self.state_repo.mark_file_status(tender_id, table_source, safe_predicted, url_hash, current_status, **identity)
 
         ok_file: Optional[Path] = None
-        is_rar_part = self._is_rar_part(Path(safe_predicted))
+        is_rar_part = self._is_rar_part(Path(local_filename))
 
-        # Use DB filename if available as the suggested filename for download
-        suggested_name_for_download = self.http_client.sanitize_name(db_file_name) if db_file_name else None
+        # Keep DB/source metadata unchanged; only the physical path gets a byte-safe basename.
+        suggested_name_for_download = local_filename
 
         validation_error = None
         acquisition_error = None
@@ -782,7 +887,8 @@ class Downloader:
 
             bytes_received = local_path.stat().st_size if local_path.exists() else None
 
-            multipart_volume = is_rar_part or bool(re.search(r"\.z\d{2,}$", local_path.name.lower()))
+            multipart_volume = (is_rar_part or recovery_split_zip_entry
+                                or bool(re.search(r"\.z\d{2,}$", local_path.name.lower())))
             valid_payload, payload_reason = self.archive_extractor.validate_source_file(
                 local_path, multipart_volume=multipart_volume)
             if not valid_payload:
@@ -812,12 +918,12 @@ class Downloader:
                     pass
                 continue
 
-            if db_file_name and local_path.name != safe_predicted and local_path.name == url_derived_name:
-                target_path = task_dir / safe_predicted
+            if db_file_name and local_path.name != local_filename and local_path.name == url_derived_name:
+                target_path = task_dir / local_filename
                 try:
                     local_path.rename(target_path)
                     local_path = target_path
-                    self.logger.debug(f"[{task_id}] Файл переименован (URL → БД): {safe_predicted}")
+                    self.logger.debug(f"[{task_id}] Файл переименован (URL → безопасное локальное имя)")
                 except Exception:
                     pass
 

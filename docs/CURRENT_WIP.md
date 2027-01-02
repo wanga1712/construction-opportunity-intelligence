@@ -1,3 +1,38 @@
+# WIP-9.6.1 — Stage4/5 optimization and Stage6 launch (2027-01-02; deployment in progress)
+
+Canonical branch baseline at start: `wip-8.4-live-cohort-pipeline`, HEAD `4d54ef65662fb8fc1d3b29e6c0e12e60f1ee0474`. Production Stage4/5/6 workers use `/opt/tender_documents_research`; kiosk dashboard runs from the canonical checkout. Stage1–5 remain active; Stage7/8 are not started; no PRIMARY write is part of this WIP.
+
+## Accumulated document inventory (read-only S13 snapshot)
+
+Physical identity deduplication gives about 247,500 unique file records, about 95,480 with a successful download status, and about 472.7 GB of recorded content. The all-history Stage5 result population is much smaller than the file inventory (roughly 1.6k distinct physical results); type-level conclusions therefore remain provisional. Name-pattern counts below are normalized only to coarse audit groups; original filenames remain in `document_files`.
+
+| Name group | Unique files | Download-success status | Latest Stage5 result | TARGET_READY | Name-only NON_TARGET | Recorded bytes | Rows with structured cells |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| LSR / estimates | 17,916 | 7,181 | 161 | 135 | 0 | 25.5 GB | 91,268 |
+| VOR / quantity statements | pattern audit pending normalization | pattern audit pending | pattern audit pending | — | — | — | — |
+| Draft contracts | 5,508 | 1,107 | 0 | 0 | 0 | 0.83 GB | 0 |
+| Technical tasks | 7,225 | 2,630 | 11 | 7 | 1 | 1.00 GB | 68 |
+| Appendices | 46,483 | 17,186 | 159 | 39 | 2 | 70.4 GB | 7,706 |
+| Other | 170,363 | 67,376 | 1,284 | 626 | 21 | 374.5 GB | 413,766 |
+
+Counts and sizes come from distinct physical keys, not processing attempts. The result-row totals count structured entries carrying a `cells` array; they are not estimates, financial amounts or procurement counts. Only a small fraction of physical inventory has Stage5 results, so no type-wide exclusion is justified. Confirmed name-only exclusions remain separately visible in result metadata. Historical `local_deleted_at` marks represent about 74.9k unique rows and 346.0 GB of recorded file sizes; this is not proof of actual bytes reclaimed. Current `/data` is 67% used (142.3 GB) with 71.2 GB free; actual reclaimed volume still needs a measured cleanup delta.
+
+## Implementation and live baseline
+
+- Stage4 changes extend the existing router, skip list, downloader, archive validation and queue plan. Selection plans preserve per-document selected/deferred reason; supported archives and GSFX remain selected; V5 identity, EIS gate, backpressure and queue/DB wiring are unchanged.
+- Stage5 now performs whole-file content probes before exclusion. Name-only exclusion requires a complete text probe with no target signal; scans, unknown/unsupported formats and probe errors are retained. Target-positive filenames go directly to the full parser so they do not pay for a duplicate full-file read before parsing.
+- Stage6 source uses persisted Stage5 results, the CRM taxonomy loader, MatchEngine, negative phrases and existing match tables. A new V2 generation preserves old details. Exact matches must appear in source text; fuzzy evidence requires score >=88 and a populated source cell; stem-prefix fallback is rejected. Empty searches still write a per-result header and complete the procurement job. Source row index is stored only when supplied by Stage5 metadata.
+- Current production Stage6 service is active, but its runtime source hash differs from the prepared canonical V2 worker. It has completed 46 prior procurement jobs; the prior generation holds 2,009 result headers and 113,419 details, with many details lacking source-row indices. The V2 20-procurement quality preview exceeded six minutes of single-core work and was stopped as a transient read-only systemd job; no production Stage6 process or queue was stopped or changed. Real 20-procurement V2 acceptance, exact/fuzzy/brand/negative/false-positive review, historical backlog completion and automatic V2 intake remain open.
+- Focused Stage4/5 plus Stage6 evidence tests pass 89/89. Runtime verification still needs publication, targeted installs/restarts, automatic queue observation, measured cleanup, performance comparison and physical-screen confirmation. No changed code is deployed yet.
+
+## Remaining acceptance
+
+1. Publish only the scoped WIP files on the canonical branch.
+2. Install Stage4/5 modules into the existing runtime and restart only affected Stage4 consumers and Stage5; install/restart Stage6 V2; deploy kiosk read-model/HTML.
+3. Validate 20 real procurements and confirm full target-row recall before accepting the prefilter; observe automated V2 backfill/new Stage5 intake.
+4. Confirm a successful post-deployment cleanup with a before/after `df` measurement and keep failed/incomplete files.
+5. Compare the kiosk physical screen with live metrics and physical disk telemetry; confirm Stage1–5 remain active and Stage7/8 remain off.
+
 # WIP-9.6 — CATEGORY SEARCH (2027-01-02; implementation in progress)
 
 **Scope:** restore downstream Stage6 over persisted Stage5 results, audit the active CRM taxonomy and prior category-search branches, validate 20 real procurements, backfill completed Stage5 debt, enable automatic intake, update the kiosk disk readout, publish and deploy. Stage4/5 continue. Stage7/8 remain off. Do not modify PRIMARY medals.

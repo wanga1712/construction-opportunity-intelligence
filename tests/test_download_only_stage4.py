@@ -32,6 +32,19 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
                     contract_number="C-19", pipeline_generation=PIPELINE_DOWNLOAD_ONLY,
                     research_action="DOWNLOAD_ONLY", claim_token="claim-71")
 
+    def test_skip_list_records_reason_and_keeps_xml_for_content_routing(self):
+        from tender_documents_research.document_processor.file_skip_list import filter_links
+        links = [
+            ("https://example.test/contract.pdf", "Печатная форма контракта.pdf", 11, "a" * 64),
+            ("https://example.test/estimate.xml", "Смета.xml", 12, "b" * 64),
+        ]
+        kept, skipped, decisions = filter_links(links, include_decisions=True)
+        self.assertEqual(skipped, 1)
+        self.assertEqual(kept, [links[1]])
+        self.assertEqual(decisions[0]["reason"], "SKIP_NAME_PREFIX")
+        self.assertEqual(decisions[0]["source_document_id"], 11)
+        self.assertEqual(len(decisions[0]["url_sha256"]), 64)
+
     def test_v5_zip_bounds_physical_name_and_preserves_logical_identity(self):
         import zipfile
         from tender_documents_research.document_processor.archive_extractor import ArchiveExtractor
@@ -128,6 +141,27 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
             bad.write_bytes(b"PK\x03\x04not a complete zip payload")
             self.assertEqual(validate_downloaded_payload(bad)[0], False)
 
+    def test_recovery_split_zip_entry_skips_standalone_crc_until_complete_set(self):
+        import zipfile
+        from tender_documents_research.document_processor.downloader import Downloader
+        from tender_documents_research.document_processor.file_validator import validate_downloaded_payload
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            entry = root / "estimate.zip"
+            with zipfile.ZipFile(entry, "w") as archive:
+                archive.writestr("estimate.txt", "split archive payload")
+            damaged = entry.read_bytes().replace(b"payload", b"payloae")
+            entry.write_bytes(damaged)
+            volume = root / "estimate.z01"
+            volume.write_bytes(b"PK\x03\x04split volume")
+            self.assertFalse(validate_downloaded_payload(entry)[0])
+            self.assertTrue(Downloader._is_recovery_split_zip_entry(
+                entry.name, [entry.name, volume.name]))
+            self.assertFalse(Downloader._is_recovery_split_zip_entry(
+                entry.name, [entry.name, "another.z01"]))
+            self.assertTrue(validate_downloaded_payload(
+                entry, multipart_volume=True)[0])
+
     def test_secondary_archive_volume_is_validated_without_independent_extraction(self):
         from tender_documents_research.document_processor.file_validator import validate_downloaded_payload
         with tempfile.TemporaryDirectory() as tmp:
@@ -212,6 +246,49 @@ class DownloadOnlyStage4Tests(unittest.TestCase):
             invalid.write_text("<html>not an archive</html>", encoding="utf-8")
             self.assertTrue(downloader._is_reusable_local_path(valid))
             self.assertFalse(downloader._is_reusable_local_path(invalid))
+
+    def test_empty_archive_member_keeps_failed_v5_identity_but_does_not_fail_batch(self):
+        import hashlib
+        import zipfile
+        from tender_documents_research.document_processor.archive_extractor import ArchiveExtractor
+        from tender_documents_research.document_processor.downloader import Downloader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive_path = root / "source.zip"
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                archive.writestr("empty.docx", b"")
+                archive.writestr("estimate.pdf", b"valid fixture")
+            downloader = Downloader.__new__(Downloader)
+            downloader.base_dir = root / "downloads"
+            downloader.logger = Mock()
+            downloader.archive_extractor = ArchiveExtractor(downloader.logger)
+            downloader.yandex_client = Mock()
+            downloader.yandex_client.build_remote_dir_and_prefix.return_value = (None, None)
+            downloader.state_repo = Mock(strict_download_identity=True)
+            downloader.state_repo.ensure_download_file.return_value = 901
+            source_url = "https://fixture.invalid/source.zip"
+            source_id = 12345
+            physical_key = "v5-archive-key"
+            url_hash = hashlib.sha256(source_url.encode("utf-8")).hexdigest()
+            downloader._process_single_link = Mock(return_value=(
+                [archive_path], None, source_id, physical_key, url_hash))
+
+            result = downloader.download_and_extract(
+                task_id=88,
+                links=[(source_url, "source.zip", source_id, physical_key)],
+                table_source="links_documentation_44_fz",
+                procurement_id=489683,
+                source_id=777,
+            )
+
+            self.assertEqual([path.name for path in result.files], ["estimate.pdf"])
+            self.assertEqual(result.downloaded_count, 1)
+            self.assertEqual(result.metrics["documents_ready_for_parsing"], 1)
+            finalizations = downloader.state_repo.finalize_download_status.call_args_list
+            self.assertEqual(sum(call.args[4] is True for call in finalizations), 2)
+            self.assertEqual(sum(call.args[4] is False for call in finalizations), 1)
+            self.assertTrue(any("empty archive member" in str(call.args) for call in finalizations))
 
     def test_download_only_marks_parse_readiness_without_calling_parser(self):
         with tempfile.TemporaryDirectory() as tmp:

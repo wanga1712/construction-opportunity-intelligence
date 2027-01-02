@@ -852,8 +852,32 @@ def _daily_operations(as_of=None):
            "active_document":active_document,
            "file_name_effectiveness":{"total":filename_total,"top":filename_top,"source":"latest stage5_parse_results per physical document; cumulative; target_ready is successful target extraction, non_target and container_only are separate terminal outcomes"},
            "active":True,"source":"stage5_parse_jobs (job statuses/timestamps/leases) and latest stage5_parse_results per physical document; all headline queue values are distinct CRM IDs, result details are document counts"}
-    inactive={k:{"incoming":None,"completed":None,"law_split":None,"opening_balance":None,"working":None,"waiting":None,"errors":None,"excluded":None,"hold":None,"active":False,"source":"inactive; no current operation source"} for k in ("category","normalization","crm")}
-    return {"date":day,"timezone":"Europe/Moscow","day_start":"00:00","day_end":"24:00","stages":{"sync":sync,"admission":admission,"primary":primary,"download":dl,"parse":parse,**inactive}}
+    category_sql=r"""
+    WITH b AS (__DAILY_BOUNDS__), q AS (
+      SELECT procurement_id,upper(status) status,requested_at,updated_at,completed_at,last_error
+      FROM post_parse_category_jobs
+    )
+    SELECT 'incoming',count(DISTINCT procurement_id)::text FROM q,b WHERE requested_at>=s AND requested_at<e
+    UNION ALL SELECT 'completed',count(DISTINCT procurement_id)::text FROM q,b WHERE status='COMPLETED' AND completed_at>=s AND completed_at<e
+    UNION ALL SELECT 'opening',count(DISTINCT procurement_id)::text FROM q,b WHERE status IN ('PENDING','PROCESSING') AND requested_at<s
+    UNION ALL SELECT 'working',count(DISTINCT procurement_id)::text FROM q WHERE status='PROCESSING'
+    UNION ALL SELECT 'waiting',count(DISTINCT procurement_id)::text FROM q WHERE status='PENDING'
+    UNION ALL SELECT 'errors_today',count(DISTINCT procurement_id)::text FROM q,b WHERE status IN ('FAILED','ERROR') AND updated_at>=s AND updated_at<e
+    UNION ALL SELECT 'errors_prior',count(DISTINCT procurement_id)::text FROM q,b WHERE status IN ('FAILED','ERROR') AND updated_at<s
+    UNION ALL SELECT 'exact_today',count(*)::text FROM document_match_details d,b WHERE d.pipeline_generation='S13_STAGE6_CATEGORY_SEARCH_V2' AND upper(d.match_method)='EXACT' AND d.created_at>=s AND d.created_at<e
+    UNION ALL SELECT 'fuzzy_today',count(*)::text FROM document_match_details d,b WHERE d.pipeline_generation='S13_STAGE6_CATEGORY_SEARCH_V2' AND upper(d.match_method) IN ('FUZZY_RATIO','FUZZY_TOKEN_SET') AND d.created_at>=s AND d.created_at<e
+    """
+    category_rows=_psql("document_intelligence",category_sql.replace("__DAILY_BOUNDS__",bounds_sql),18)
+    cv={r[0]:int(r[1]) for r in category_rows if len(r)>1 and r[1].lstrip("-").isdigit()}
+    category={"incoming":cv.get("incoming"),"completed":cv.get("completed"),
+              "opening_balance":cv.get("opening"),"incoming_total":(cv.get("opening",0)+cv.get("incoming",0)),
+              "working":cv.get("working"),"waiting":cv.get("waiting"),
+              "errors":cv.get("errors_today"),"unresolved_prior_errors":cv.get("errors_prior"),
+              "excluded":0,"hold":0,"exact_matches":cv.get("exact_today"),
+              "fuzzy_matches":cv.get("fuzzy_today"),"active":True,
+              "source":"post_parse_category_jobs operation timestamps and Stage6 V2 persisted match details; Europe/Moscow day"}
+    inactive={k:{"incoming":None,"completed":None,"law_split":None,"opening_balance":None,"working":None,"waiting":None,"errors":None,"excluded":None,"hold":None,"active":False,"source":"inactive; no current operation source"} for k in ("normalization","crm")}
+    return {"date":day,"timezone":"Europe/Moscow","day_start":"00:00","day_end":"24:00","stages":{"sync":sync,"admission":admission,"primary":primary,"download":dl,"parse":parse,"category":category,**inactive}}
 
 def refresh_daily_operations():
     """Refresh timestamp-based daily counters for every scheduled dashboard poll."""

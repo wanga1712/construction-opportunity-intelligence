@@ -10,6 +10,7 @@
 """
 
 import json
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -101,50 +102,33 @@ def _build_skip_sets():
 _EXACT, _PREFIXES, _EXTENSIONS = _build_skip_sets()
 
 
-def should_skip_file(file_name: Optional[str]) -> bool:
-    """
-    Возвращает True, если файл нужно пропустить (не скачивать и не обрабатывать).
-
-    :param file_name: Имя файла из БД (может быть None)
-    :return: True если файл бесполезен
-    """
-    # Missing names and extensions are not proof that a document is irrelevant.
-    # Keep them for DocumentRouter review, especially for opaque project bundles.
+def skip_reason(file_name: Optional[str]) -> Optional[dict]:
+    """Return a stable audit reason for definitive filename-only exclusions."""
     if not file_name or not file_name.strip():
-        return False
-
+        return None
     name = file_name.strip()
     path = Path(name)
     ext = path.suffix.lower()
     stem = path.stem.lower().strip()
-
-    # No-extension files may be named by source systems without a suffix.
-    # The router records them as unresolved instead of silently excluding them.
     if not ext:
-        return False
-
-    # Signature sidecars remain definitive non-document artifacts.
-    # XML can contain structured estimate/specification data, so keep it for routing.
-    if ext in _EXTENSIONS:
-        if ext in {".sig", ".p7s"}:
-            return True
-        return False
-
-    # 3. Точное совпадение имени (без расширения)
+        return None
+    if ext in {".sig", ".p7s"}:
+        return {"reason": "SIGNATURE_SIDECAR", "rule": ext}
     if stem in _EXACT:
-        return True
-
-    # 4. Совпадение по префиксу
+        return {"reason": "SKIP_EXACT_NAME", "rule": stem}
     for prefix in _PREFIXES:
         if stem.startswith(prefix):
-            return True
+            return {"reason": "SKIP_NAME_PREFIX", "rule": prefix}
+    return None
 
-    return False
 
+def should_skip_file(file_name: Optional[str]) -> bool:
+    """Return whether a file matches an existing definitive skip-list rule."""
+    return skip_reason(file_name) is not None
 
 def filter_links(
-    links: List[Any],
-) -> Tuple[List[Any], int]:
+    links: List[Any], *, include_decisions: bool = False,
+) -> Tuple[List[Any], int] | Tuple[List[Any], int, List[dict]]:
     """
     Фильтрует список ссылок, убирая бесполезные файлы.
 
@@ -152,12 +136,21 @@ def filter_links(
     :return: (отфильтрованный список, количество пропущенных)
     """
     filtered = []
-    skipped = 0
+    decisions = []
     for link in links:
-        url = link[0]
         file_name = link[1]
-        if should_skip_file(file_name):
-            skipped += 1
+        reason = skip_reason(file_name)
+        if reason:
+            decisions.append({
+                "source_document_id": link[2] if len(link) > 2 else None,
+                "physical_download_key": link[3] if len(link) > 3 else None,
+                "file_name": file_name,
+                "url_sha256": hashlib.sha256(str(link[0]).encode("utf-8")).hexdigest(),
+                "decision": "DEFERRED",
+                **reason,
+            })
         else:
             filtered.append(link)
-    return filtered, skipped
+    if include_decisions:
+        return filtered, len(decisions), decisions
+    return filtered, len(decisions)

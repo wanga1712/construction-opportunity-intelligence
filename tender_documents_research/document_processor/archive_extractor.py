@@ -1,7 +1,10 @@
 import hashlib
+import re
 import shutil
 import subprocess
+import tempfile
 import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
 from typing import List
 
@@ -176,6 +179,107 @@ class ArchiveExtractor:
         # Do not delete the canonical durable source archive here.
         return extracted
 
+    def _is_split_zip_entry(self, archive_path: Path) -> bool:
+        pattern = re.compile(re.escape(archive_path.stem) + r"\.z\d{2,}$", re.IGNORECASE)
+        return any(pattern.fullmatch(path.name) for path in archive_path.parent.iterdir())
+
+    def _extract_split_zip_and_collect(self, archive_path: Path, member_dir: Path,
+                                       logical_prefix: str = "") -> List[Path]:
+        """Extract a split ZIP through the installed 7-Zip CLI after safe member checks."""
+        import stat
+
+        try:
+            with zipfile.ZipFile(archive_path) as zf:
+                members = []
+                names = set()
+                physical_targets = {}
+                for member in zf.infolist():
+                    try:
+                        logical_name = member.filename.encode("cp437").decode("utf-8")
+                    except (UnicodeEncodeError, UnicodeDecodeError):
+                        logical_name = member.filename
+                    name = PurePosixPath(logical_name)
+                    if (name.is_absolute() or ".." in name.parts
+                            or "\\" in logical_name or not name.parts):
+                        raise ValueError(f"unsafe ZIP member: {member.filename}")
+                    normalized = name.as_posix()
+                    if normalized in names:
+                        raise ValueError(f"duplicate ZIP member: {member.filename}")
+                    names.add(normalized)
+                    if not member.is_dir() and stat.S_IFMT(member.external_attr >> 16) == stat.S_IFLNK:
+                        raise ValueError(f"symbolic link ZIP member: {member.filename}")
+                    physical_relative = "/".join(self._bounded_component(part) for part in name.parts)
+                    prior_name = physical_targets.get(physical_relative)
+                    if prior_name is not None and prior_name != normalized:
+                        raise ValueError(f"bounded ZIP member path collision: {prior_name} / {normalized}")
+                    physical_targets[physical_relative] = normalized
+                    members.append((member, name, physical_relative))
+
+                file_members = [item for item in members if not item[0].is_dir()]
+                member_dir.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(prefix=".splitzip-", dir=str(member_dir.parent)) as temp_dir:
+                    staging = Path(temp_dir)
+                    command = ["7z", "x", "-y", "-bd", "-p-", "-sccUTF-8",
+                               f"-o{staging}", str(archive_path)]
+                    result = subprocess.run(command, capture_output=True, timeout=180, check=False)
+                    if result.returncode != 0:
+                        detail = result.stderr.decode("utf-8", "replace")[:300]
+                        raise ValueError(f"7-Zip split ZIP extraction failed ({result.returncode}): {detail}")
+
+                    extracted = []
+                    for candidate in staging.rglob("*"):
+                        if candidate.is_symlink():
+                            raise ValueError("split ZIP extraction produced a symbolic link")
+                        if not candidate.is_file():
+                            continue
+                        candidate.resolve().relative_to(staging.resolve())
+                        digest = 0
+                        size = 0
+                        with candidate.open("rb") as stream:
+                            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                                digest = zlib.crc32(block, digest)
+                                size += len(block)
+                        extracted.append((candidate, size, digest & 0xffffffff))
+
+                    if len(extracted) != len(file_members):
+                        raise ValueError("split ZIP extracted file count does not match its directory")
+                    by_signature = {}
+                    for candidate, size, crc in extracted:
+                        by_signature.setdefault((size, crc), []).append(candidate)
+                    expected_signatures = {}
+                    for member, _, _ in file_members:
+                        expected_signatures.setdefault((member.file_size, member.CRC), 0)
+                        expected_signatures[(member.file_size, member.CRC)] += 1
+                    if {key: len(value) for key, value in by_signature.items()} != expected_signatures:
+                        raise ValueError("split ZIP extracted contents do not match member CRCs")
+                    for candidates in by_signature.values():
+                        if len(candidates) > 1:
+                            hashes = set()
+                            for candidate in candidates:
+                                digest = hashlib.sha256()
+                                with candidate.open("rb") as stream:
+                                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                                        digest.update(block)
+                                hashes.add(digest.hexdigest())
+                            if len(hashes) != 1:
+                                raise ValueError("split ZIP member-to-file mapping is ambiguous")
+
+                    raw = []
+                    for member, name, physical_relative in file_members:
+                        path = member_dir.joinpath(*physical_relative.split("/"))
+                        path.resolve().relative_to(member_dir.resolve())
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        candidate = by_signature[(member.file_size, member.CRC)].pop()
+                        shutil.copyfile(candidate, path)
+                        if not path.is_file() or path.is_symlink():
+                            raise ValueError(f"missing split ZIP member: {member.filename}")
+                        logical = (logical_prefix + "!" if logical_prefix else "") + name.as_posix()
+                        self._logical_member_paths[path.resolve()] = logical
+                        raw.append(path)
+                    return raw
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("split ZIP extraction timed out") from exc
+
     def _extract_isolated(self, archive_path: Path, dest_dir: Path, depth: int,
                           logical_prefix: str = "") -> List[Path]:
         """Strict stage-4 extraction with bounded physical names and source identity."""
@@ -183,15 +287,21 @@ class ArchiveExtractor:
             raise ValueError(f"archive nesting limit exceeded: {archive_path}")
         member_dir = dest_dir / "members"
         member_dir.mkdir(parents=True, exist_ok=True)
-        if self._is_zip(archive_path):
+        if self._is_zip(archive_path) and self._is_split_zip_entry(archive_path):
+            raw = self._extract_split_zip_and_collect(archive_path, member_dir, logical_prefix)
+        elif self._is_zip(archive_path):
             raw = []
             names = set()
             physical_targets = {}
             with zipfile.ZipFile(archive_path) as zf:
                 for member in zf.infolist():
-                    name = PurePosixPath(member.filename)
+                    try:
+                        logical_name = member.filename.encode("cp437").decode("utf-8")
+                    except (UnicodeEncodeError, UnicodeDecodeError):
+                        logical_name = member.filename
+                    name = PurePosixPath(logical_name)
                     if (name.is_absolute() or ".." in name.parts
-                            or "\\" in member.filename or not name.parts):
+                            or "\\" in logical_name or not name.parts):
                         raise ValueError(f"unsafe ZIP member: {member.filename}")
                     normalized = name.as_posix()
                     if normalized in names:

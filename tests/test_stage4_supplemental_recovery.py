@@ -1,5 +1,6 @@
 """Focused tests for extending the existing stage-4 queue/selector."""
 import unittest
+import psycopg2.extras
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 from tender_documents_research.document_processor.document_routing import (
@@ -68,6 +69,8 @@ class SupplementalSelectionTests(unittest.TestCase):
             ("https://fixture/a","attachment.pdf",101,A),
             ("https://fixture/b","extra.zip",102,B)])
         downloader._load_routing_context = Mock(return_value=RoutingContext())
+        downloader._get_links_with_skip_decisions = Mock(return_value=(
+            [("https://fixture/a", "attachment.pdf", 101, A)], []))
         links, meta = downloader.plan_target_download("C-1","reestr_contract_44_fz",
                                                         recovery=plan((101,A)))
         self.assertEqual([x[2] for x in links],[101])
@@ -114,7 +117,7 @@ class SupplementalSelectionTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 repo.claim_batch(1,1)
 
-    def test_terminal_supplement_never_marks_combined_parser_ready(self):
+    def test_terminal_supplement_waits_for_exact_readiness_confirmation(self):
         repo = S13V2QueueRepository({},pipeline_generation=PIPELINE_DOWNLOAD_ONLY)
         conn = MagicMock()
         conn.cursor.return_value.__enter__.return_value.rowcount=1
@@ -123,6 +126,67 @@ class SupplementalSelectionTests(unittest.TestCase):
         sql=conn.cursor.return_value.__enter__.return_value.execute.call_args.args[0]
         self.assertIn("'documents_ready_for_parsing',false",sql)
         self.assertIn("'recovery_acquisition_complete'",sql)
+
+    def test_recovery_readiness_requires_exact_verified_file_set(self):
+        repo = S13V2QueueRepository({},pipeline_generation=PIPELINE_DOWNLOAD_ONLY)
+        conn = MagicMock()
+        cur = conn.cursor.return_value.__enter__.return_value
+        cur.rowcount = 1
+        cur.fetchone.return_value = {
+            "procurement_id": 489506,
+            "status": "COMPLETED",
+            "category_context": {
+                "stage4_recovery": {
+                    "manifest_sha256": SHA,
+                    "acquire": [{"source_document_id": 101, "physical_download_key": A}],
+                    "retain": [{"source_document_id": 102, "physical_download_key": B,
+                                "file_id": 902, "pipeline_generation": "S13_V5_PHYSICAL_IDENTITY",
+                                "sha256": C}],
+                },
+                "recovery_acquisition_complete": True,
+                "admission_state": "ELIGIBLE",
+                "admission_policy_version": "BUSINESS_RESEARCH_ADMISSION_V2",
+            },
+        }
+        cur.fetchall.return_value = [
+            {"id": 901, "canonical_source_document_id": 101, "physical_download_key": A,
+             "pipeline_generation": "S13_V5_PHYSICAL_IDENTITY", "download_status": "COMPLETED",
+             "local_path": "/verified/acquired.pdf", "file_size_bytes": 123},
+            {"id": 902, "canonical_source_document_id": 102, "physical_download_key": B,
+             "pipeline_generation": "S13_V5_PHYSICAL_IDENTITY", "download_status": "COMPLETED",
+             "local_path": "/verified/retained.pdf", "file_size_bytes": 456},
+        ]
+        repo._get_conn = Mock(return_value=conn)
+        evidence = [
+            {"file_id": 901, "source_document_id": 101, "physical_download_key": A,
+             "pipeline_generation": "S13_V5_PHYSICAL_IDENTITY", "sha256": SHA},
+            {"file_id": 902, "source_document_id": 102, "physical_download_key": B,
+             "pipeline_generation": "S13_V5_PHYSICAL_IDENTITY", "sha256": C},
+        ]
+        result = repo.confirm_recovery_ready(77, SHA, evidence)
+        conn.cursor.assert_called_once_with(cursor_factory=psycopg2.extras.RealDictCursor)
+        self.assertTrue(result["documents_ready_for_parsing"])
+        self.assertEqual(result["verified_artifact_count"], 2)
+        update_sql, update_params = cur.execute.call_args_list[-1].args
+        self.assertIn("documents_ready_for_parsing',true", update_sql)
+        self.assertEqual(update_params[0].adapted["verified_artifact_count"], 2)
+
+    def test_recovery_readiness_rejects_incomplete_manifest_evidence(self):
+        repo = S13V2QueueRepository({},pipeline_generation=PIPELINE_DOWNLOAD_ONLY)
+        conn = MagicMock()
+        cur = conn.cursor.return_value.__enter__.return_value
+        cur.fetchone.return_value = {
+            "procurement_id": 489506, "status": "COMPLETED",
+            "category_context": {"stage4_recovery": {"manifest_sha256": SHA,
+                "acquire": [{"source_document_id": 101, "physical_download_key": A}],
+                "retain": []}, "recovery_acquisition_complete": True,
+                "admission_state": "ELIGIBLE",
+                "admission_policy_version": "BUSINESS_RESEARCH_ADMISSION_V2"},
+        }
+        repo._get_conn = Mock(return_value=conn)
+        with self.assertRaisesRegex(ValueError, "artifacts are required"):
+            repo.confirm_recovery_ready(77, SHA, [])
+        repo._get_conn.assert_not_called()
 
     def test_producer_extends_existing_accepted_primary_in_insert_only_revision(self):
         producer=S13V2QueueProducer()
@@ -177,6 +241,48 @@ class SupplementalSelectionTests(unittest.TestCase):
         self.assertEqual(groups[entry], [entry, missing])
 
 
+
+    def test_recovery_router_accepts_exact_retained_split_zip_volume(self):
+        router = DocumentRouter()
+        retained = dict(file_id=9002, source_document_id=101, physical_download_key=A,
+                        pipeline_generation="S13_V5_PHYSICAL_IDENTITY", sha256=SHA)
+        recovery = plan((102, B))
+        recovery["retain"] = [retained]
+        links = [
+            ("https://fixture/volume", "estimate.pdf.z01", 101, A),
+            ("https://fixture/archive", "estimate.pdf.zip", 102, B),
+        ]
+        acquire, meta, reusable = router.select_target_links(
+            links, RoutingContext(), recovery=recovery, include_retained=True)
+        self.assertEqual([x[2] for x in acquire], [102])
+        self.assertEqual([x["link"][2] for x in reusable], [101])
+        self.assertEqual(meta["selected_link_count"], 2)
+        self.assertFalse(meta["review_required"])
+        broken = [links[0], links[1],
+                  ("https://fixture/volume3", "estimate.pdf.z03", 103, C)]
+        with self.assertRaisesRegex(ValueError, "split ZIP set"):
+            router.select_target_links(broken, RoutingContext(),
+                                       recovery=plan((102, B), (103, C)))
+
+    def test_recovery_split_zip_group_uses_retained_and_acquired_volumes_together(self):
+        from pathlib import Path
+        from tender_documents_research.document_processor.downloader import Downloader
+        volume = Path("/tmp/retained/?? ?????.pdf.z01")
+        entry = Path("/tmp/acquired/?? ?????.pdf.zip")
+        groups = Downloader._verified_recovery_multipart_zip_groups([entry, volume])
+        self.assertEqual(groups[entry], [volume, entry])
+
+    def test_recovery_split_zip_group_rejects_missing_volume_and_ignores_standalone_zip(self):
+        from pathlib import Path
+        from tender_documents_research.document_processor.downloader import Downloader
+        first = Path("/tmp/a/project.pdf.z01")
+        third = Path("/tmp/b/project.pdf.z03")
+        entry = Path("/tmp/c/project.pdf.zip")
+        with self.assertRaisesRegex(ValueError, "missing volumes"):
+            Downloader._verified_recovery_multipart_zip_groups([first, third, entry])
+        standalone = Path("/tmp/d/project.pdf.zip")
+        other = Path("/tmp/e/other.pdf.z01")
+        self.assertEqual(Downloader._verified_recovery_multipart_zip_groups([standalone, other]), {})
 
     def test_recovery_rar_temp_names_share_entry_basename_for_unrar(self):
         from tender_documents_research.document_processor.downloader import Downloader
@@ -294,6 +400,16 @@ class SupplementalSelectionTests(unittest.TestCase):
         pipeline.downloader.download_and_extract.assert_called_once()
         self.assertEqual(pipeline.downloader.download_and_extract.call_args.args[1],[])
         self.assertEqual(pipeline.downloader.download_and_extract.call_args.kwargs["retained_artifacts"],[retained])
+
+    def test_long_multibyte_local_filename_is_bounded_and_keeps_archive_suffix(self):
+        from tender_documents_research.document_processor.downloader import Downloader
+        long_name = "Приложения к техническому заданию_" * 12 + ".part01.rar"
+        bounded = Downloader._bounded_local_filename(long_name)
+        self.assertLessEqual(len(bounded.encode("utf-8")), 180)
+        self.assertTrue(bounded.endswith(".part01.rar"))
+        self.assertEqual(bounded, Downloader._bounded_local_filename(long_name))
+        other = Downloader._bounded_local_filename(long_name.replace("Приложения", "Документация", 1))
+        self.assertNotEqual(bounded, other)
 
     def test_producer_retries_only_the_named_failed_recovery_and_keeps_history(self):
         producer=S13V2QueueProducer()

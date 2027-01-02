@@ -6,6 +6,8 @@ Defines the QueueRepository interface and its implementations:
 - S13V2QueueRepository (document_intelligence, S13)
 """
 import abc
+import hashlib
+import json
 import os
 import re
 import uuid
@@ -508,6 +510,159 @@ class S13V2QueueRepository(QueueRepository):
                 if cur.rowcount != 1:
                     raise RuntimeError(f"DOWNLOAD_ONLY claim lost: {task_id}")
             conn.commit()
+        except Exception as exc:
+            self._rollback_preserving_error(conn, exc)
+            raise
+
+    def confirm_recovery_ready(self, task_id: int, manifest_sha256: str,
+                               verified_artifacts: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        """Confirm one completed exact-recovery task from file-level validation evidence.
+
+        The caller must validate the local bytes and archive sets before calling this
+        method. This repository method fences the evidence to the exact recovery
+        manifest, expected V5/retained identities, completed queue row, and current
+        commercial admission; it never changes queue status or attempt history.
+        """
+        if self.pipeline_generation() != PIPELINE_DOWNLOAD_ONLY:
+            raise RuntimeError("recovery readiness requires DOWNLOAD_ONLY")
+        if (not isinstance(task_id, int) or isinstance(task_id, bool) or task_id <= 0
+                or not isinstance(manifest_sha256, str)
+                or re.fullmatch(r"[0-9a-f]{64}", manifest_sha256) is None):
+            raise ValueError("invalid recovery readiness scope")
+        if not isinstance(verified_artifacts, (list, tuple)) or not verified_artifacts:
+            raise ValueError("verified recovery artifacts are required")
+
+        clean = {}
+        for item in verified_artifacts:
+            if not isinstance(item, dict):
+                raise ValueError("invalid recovery artifact evidence")
+            source_id = item.get("source_document_id")
+            physical_key = item.get("physical_download_key")
+            file_id = item.get("file_id")
+            generation = item.get("pipeline_generation")
+            sha256 = item.get("sha256")
+            if (not isinstance(source_id, int) or isinstance(source_id, bool) or source_id <= 0
+                    or not isinstance(file_id, int) or isinstance(file_id, bool) or file_id <= 0
+                    or not isinstance(physical_key, str)
+                    or re.fullmatch(r"[0-9a-f]{64}", physical_key) is None
+                    or not isinstance(generation, str) or not generation
+                    or not isinstance(sha256, str)
+                    or re.fullmatch(r"[0-9a-f]{64}", sha256) is None):
+                raise ValueError("invalid recovery artifact evidence")
+            identity = (source_id, physical_key)
+            if identity in clean:
+                raise ValueError("duplicate recovery artifact evidence")
+            clean[identity] = {
+                "file_id": file_id,
+                "source_document_id": source_id,
+                "physical_download_key": physical_key,
+                "pipeline_generation": generation,
+                "sha256": sha256,
+            }
+
+        conn = self._get_conn()
+        try:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute("""
+                    SELECT procurement_id, status, category_context
+                      FROM document_processing_queue
+                     WHERE id=%s AND pipeline_generation=%s
+                       AND research_action='DOWNLOAD_ONLY'
+                     FOR UPDATE
+                """, (task_id, PIPELINE_DOWNLOAD_ONLY))
+                queue_row = cur.fetchone()
+                if not queue_row:
+                    raise RuntimeError("recovery readiness queue row not found")
+                context = queue_row["category_context"] or {}
+                recovery = context.get("stage4_recovery") or {}
+                if (queue_row["status"] != "COMPLETED"
+                        or recovery.get("manifest_sha256") != manifest_sha256
+                        or context.get("recovery_acquisition_complete") is not True
+                        or context.get("admission_state") != "ELIGIBLE"
+                        or context.get("admission_policy_version") != ADMISSION_POLICY_VERSION):
+                    raise RuntimeError("recovery readiness fence rejected queue state")
+
+                expected = {}
+                for item in recovery.get("acquire", []):
+                    identity = (item["source_document_id"], item["physical_download_key"])
+                    expected[identity] = {"file_id": None,
+                                          "pipeline_generation": "S13_V5_PHYSICAL_IDENTITY",
+                                          "sha256": None}
+                for item in recovery.get("retain", []):
+                    identity = (item["source_document_id"], item["physical_download_key"])
+                    if identity in expected:
+                        raise RuntimeError("recovery manifest contains duplicate physical identity")
+                    expected[identity] = {"file_id": item["file_id"],
+                                          "pipeline_generation": item["pipeline_generation"],
+                                          "sha256": item["sha256"]}
+                if not expected or set(clean) != set(expected):
+                    raise RuntimeError("verified artifacts do not exactly cover recovery manifest")
+                for identity, requirement in expected.items():
+                    item = clean[identity]
+                    if (requirement["file_id"] is not None
+                            and item["file_id"] != requirement["file_id"]):
+                        raise RuntimeError("retained recovery file identity changed")
+                    if item["pipeline_generation"] != requirement["pipeline_generation"]:
+                        raise RuntimeError("recovery file generation mismatch")
+                    if requirement["sha256"] is not None and item["sha256"] != requirement["sha256"]:
+                        raise RuntimeError("retained recovery checksum mismatch")
+
+                physical_keys = [identity[1] for identity in expected]
+                cur.execute("""
+                    SELECT id, canonical_source_document_id, physical_download_key,
+                           pipeline_generation, download_status, local_path, file_size_bytes
+                      FROM document_files
+                     WHERE procurement_id=%s AND physical_download_key = ANY(%s)
+                """, (queue_row["procurement_id"], physical_keys))
+                rows = cur.fetchall()
+                stored = {}
+                for row in rows:
+                    identity = (row["canonical_source_document_id"], row["physical_download_key"])
+                    if identity in stored:
+                        raise RuntimeError("duplicate stored recovery physical identity")
+                    stored[identity] = row
+                if set(stored) != set(expected):
+                    raise RuntimeError("stored files do not exactly cover recovery manifest")
+                for identity, requirement in expected.items():
+                    row = stored[identity]
+                    item = clean[identity]
+                    if (row["id"] != item["file_id"]
+                            or row["pipeline_generation"] != item["pipeline_generation"]
+                            or row["download_status"] != "COMPLETED"
+                            or not row["local_path"]
+                            or not row["file_size_bytes"] or row["file_size_bytes"] <= 0):
+                        raise RuntimeError("stored recovery file failed repository validation")
+
+                evidence = [clean[key] for key in sorted(clean)]
+                evidence_sha256 = hashlib.sha256(json.dumps(
+                    evidence, sort_keys=True, separators=(",", ":")
+                ).encode("utf-8")).hexdigest()
+                readiness = psycopg2.extras.Json({
+                    "manifest_sha256": manifest_sha256,
+                    "verified_artifact_count": len(evidence),
+                    "verified_artifacts_sha256": evidence_sha256,
+                    "verification": "EXACT_RECOVERY_FILE_AND_ARCHIVE_VALIDATION",
+                })
+                cur.execute("""
+                    UPDATE document_processing_queue
+                       SET category_context=COALESCE(category_context,'{}'::jsonb)
+                           || jsonb_build_object('documents_ready_for_parsing',true,
+                                                 'stage4_readiness_evidence',%s::jsonb)
+                     WHERE id=%s AND procurement_id=%s
+                       AND pipeline_generation=%s AND research_action='DOWNLOAD_ONLY'
+                       AND status='COMPLETED'
+                       AND category_context->'stage4_recovery'->>'manifest_sha256'=%s
+                       AND category_context->>'recovery_acquisition_complete'='true'
+                       AND category_context->>'admission_state'='ELIGIBLE'
+                       AND category_context->>'admission_policy_version'=%s
+                """, (readiness, task_id, queue_row["procurement_id"],
+                      PIPELINE_DOWNLOAD_ONLY, manifest_sha256, ADMISSION_POLICY_VERSION))
+                if cur.rowcount != 1:
+                    raise RuntimeError("recovery readiness queue fence lost")
+            conn.commit()
+            return {"task_id": task_id, "verified_artifact_count": len(clean),
+                    "verified_artifacts_sha256": evidence_sha256,
+                    "documents_ready_for_parsing": True}
         except Exception as exc:
             self._rollback_preserving_error(conn, exc)
             raise
