@@ -322,3 +322,9 @@ At the latest bounded read-only DB snapshot, Stage5 jobs were 29 COMPLETED, 2 PR
 - Physical kiosk screenshot: /tmp/wip95_kiosk_20270102_final.png, 1920x1080, SHA-256 2f85ee6a09f6c7f7aed8eabefe820d192425f4b007f413fbd065d48c677947ca. Stage5 row matches API snapshot. Unsupported counters remain unknown rather than being fabricated as zero.
 - Previously published parser corrections are installed in the active Stage5 runtime. Stage5 service remains active and its parser modules match canonical source hashes recorded above. Automatic cleanup remains disabled as required. No queue reset, Stage4 change, or parser-worker restart was performed.
 - Scope is limited to kiosk read model/runtime, operating contract, module registry, current WIP, and targeted monitoring tests. Unrelated Stage4 edits and untracked artifacts remain untouched.
+
+
+### 2027-01-02 — Stage5 kiosk daily counters corrected
+- The main “Обработано сегодня” cell now counts distinct procurements with a completed, complete-manifest primary Stage5 pass; the subline continues to distinguish the subset fully resolved across all documents. Today's accepted DB snapshot: 15 primary passes, 2 fully processed procurements.
+- Stage5 “Поступило сегодня” is the count of distinct procurement IDs whose Stage5 job was created during the MSK day. It is currently 0 in the DB. The live unresolved queue remains 587 procurement IDs (1 with a valid active lease, 586 waiting) across all dates; today's intake, when present, stays in this live backlog rather than resetting it at midnight. Frozen opening balance is 595.
+- Targeted kiosk suite: 25/25 passed; changed files passed py_compile. `s13-dashboard3.service` restarted and its fresh API snapshot at 11:40 MSK reports the corrected 15 / 2 / 587 values. Stage4 and Stage5 workers and queues were not changed.

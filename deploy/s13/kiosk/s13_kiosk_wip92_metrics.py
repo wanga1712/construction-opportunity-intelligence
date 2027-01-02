@@ -832,11 +832,11 @@ def _daily_operations(as_of=None):
             item["resolved_percent"]=round(100*(values[2]+values[3]+values[4])/values[0],1) if values[0] else None
             filename_top.append(item)
     parse={"incoming":pv.get("incoming_jobs",(None,None))[1],"incoming_jobs":pv.get("incoming_jobs",(None,None))[0],
-           "completed":pv.get("fully_processed_today",(None,None))[1],"primary_pass_today":pv.get("completed_jobs",(None,None))[1],
+           "completed":pv.get("completed_jobs",(None,None))[1],"primary_pass_today":pv.get("completed_jobs",(None,None))[1],
            "completed_jobs_today":pv.get("completed_jobs",(None,None))[0],"fully_processed_today":pv.get("fully_processed_today",(None,None))[1],
            "fully_processed_total":pv.get("fully_processed_total",(None,None))[1],
            "primary_pass_total":pv.get("primary_completed_total",(None,None))[1],
-           "law_split":lawsets["completed"],"primary_pass_law_split":lawsets["primary_pass"],"incoming_law_split":lawsets["incoming"],
+           "law_split":lawsets["primary_pass"],"primary_pass_law_split":lawsets["primary_pass"],"incoming_law_split":lawsets["incoming"],
            "opening_balance":pv.get("opening_backlog",(None,None))[1],
            "working":pv.get("working",(None,None))[1],"working_jobs":pv.get("working",(None,None))[0],
            "waiting":pv.get("waiting",(None,None))[1],

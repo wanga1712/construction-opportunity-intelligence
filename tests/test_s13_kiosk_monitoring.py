@@ -78,7 +78,7 @@ class MonitoringTests(unittest.TestCase):
                    ["excluded_today","2"],["completed_id","81001"],["completed_id","81002"]]
         law_rows=[["44","1"],["223","1"]]
         parse_rows=[["incoming_jobs","4","4"],["completed_jobs","2","2"],
-                    ["completed_id","81011","81011"],["working","1","1"],
+                    ["completed_id","81011","81011"],["completed_id","81012","81012"],["working","1","1"],
                     ["ready","2","2"],["delayed","1","1"],["waiting","3","3"],
                     ["backlog","4","4"],["opening_backlog","2","2"],
                     ["failed_terminal_today","0","0"],["failed_prior","1","1"],
@@ -86,7 +86,7 @@ class MonitoringTests(unittest.TestCase):
                     ["fully_processed_total","3","3"],["primary_completed_total","5","5"],
                     ["ocr_files","7","2"],["additional_files","4","3"],
                     ["unleased_processing","0","0"]]
-        parse_law=[["incoming","44","3"],["incoming","223","1"],["completed","44","1"],["completed","223","1"]]
+        parse_law=[["incoming","44","3"],["incoming","223","1"],["primary_pass","44","1"],["primary_pass","223","1"],["completed","44","1"]]
         with patch.object(metrics,"_psql",side_effect=[crm_rows,docs_rows,law_rows,parse_rows,[["TOTAL","",12,4,5,2,3,2,0,0],["NAME","Смета.xlsx",4,2,3,0,1,0,0,0]],[],parse_law]) as query:
             got=metrics._daily_operations()
         self.assertEqual(got["stages"]["sync"]["crm_updates_existing"],7)
@@ -96,10 +96,11 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(got["stages"]["primary"]["law_split"],{"44":31,"223":23,"?":None})
         self.assertEqual(got["stages"]["download"]["law_split"],{"44":1,"223":1,"?":None})
         parse=got["stages"]["parse"]
-        self.assertEqual((parse["incoming"],parse["completed"],parse["primary_pass_today"],parse["fully_processed_today"]),(4,1,2,1))
+        self.assertEqual((parse["incoming"],parse["completed"],parse["primary_pass_today"],parse["fully_processed_today"]),(4,2,2,1))
         self.assertEqual((parse["waiting"],parse["working"],parse["backlog"]),(3,1,4))
         self.assertEqual((parse["ocr_files"],parse["additional_files"]),(7,4))
         self.assertEqual(parse["law_split"],{"44":1,"223":1,"?":None})
+        self.assertEqual(parse["primary_pass_law_split"],{"44":1,"223":1,"?":None})
         self.assertEqual(parse["incoming_law_split"],{"44":3,"223":1,"?":None})
         self.assertEqual(parse["file_name_effectiveness"]["total"]["documents"],12)
         self.assertEqual(parse["file_name_effectiveness"]["top"][0]["file_name"],"Смета.xlsx")
@@ -126,7 +127,7 @@ class MonitoringTests(unittest.TestCase):
         self.assertIn("DISTINCT ON (procurement_id",filename_sql)
         self.assertIn("metadata->>'file_name'",filename_sql)
         parse_law_sql=query.call_args_list[6].args[1]
-        self.assertIn("unnest(ARRAY[81011]::bigint[]) x",parse_law_sql)
+        self.assertIn("unnest(ARRAY[81011,81012]::bigint[]) x",parse_law_sql)
         self.assertIn("TARGET_READY",filename_sql)
         self.assertIn("CONTAINER_ONLY",filename_sql)
         self.assertIn("NON_TARGET",filename_sql)
