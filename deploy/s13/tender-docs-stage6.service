@@ -1,0 +1,22 @@
+[Unit]
+Description=Stage6 category search over persisted Stage5 results
+After=network-online.target postgresql@17-main.service
+Wants=network-online.target
+[Service]
+Type=simple
+User=sergey
+Group=sergey
+WorkingDirectory=/opt/tender_documents_research
+EnvironmentFile=/opt/tender_documents_research/.env
+EnvironmentFile=/etc/tender-docs-db.env
+Environment=PYTHONPATH=/opt/CRM_Streamlit:/opt/tender_documents_research
+Environment=STAGE6_POLL_SECONDS=30
+ExecStart=/opt/tender_documents_research/.venv/bin/python -m document_processor.stage6.worker
+Nice=10
+CPUWeight=20
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=30
+UMask=0027
+[Install]
+WantedBy=multi-user.target

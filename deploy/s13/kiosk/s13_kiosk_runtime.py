@@ -6,6 +6,7 @@ import runpy
 import sys
 import threading
 import time
+import subprocess
 import s13_kiosk_monitoring as monitoring
 from pathlib import Path
 from http.server import ThreadingHTTPServer
@@ -27,6 +28,7 @@ _cache = {"at": 0.0, "value": monitoring.load_last_snapshot()}
 _lock = threading.Lock()
 _refresh_lock = threading.Lock()
 _cpu_previous = {}
+_disk_previous = {}
 
 
 def _per_core():
@@ -51,6 +53,58 @@ def _per_core():
     return result
 
 
+def _disks():
+    """Collect every physical block device using Linux sysfs and mounted filesystems."""
+    global _disk_previous
+    root=Path("/sys/block"); devices=[]; now={}
+    try:
+        mounts={}
+        for line in Path("/proc/mounts").read_text().splitlines():
+            parts=line.split()
+            if len(parts)<3 or not parts[0].startswith("/dev/"): continue
+            dev=parts[0].rsplit("/",1)[-1]
+            while dev and dev[-1].isdigit(): dev=dev[:-1]
+            if dev: mounts.setdefault(dev,[]).append((parts[1].replace("\\040"," "),parts[0]))
+        for entry in sorted(root.iterdir()):
+            name=entry.name
+            if (entry/"partition").exists() or not (entry/"device").exists(): continue
+            try:
+                sectors=int((entry/"size").read_text().strip()); capacity=sectors*512
+                model=(entry/"device/model").read_text().strip() if (entry/"device/model").exists() else "UNKNOWN"
+                try:
+                    full_model=subprocess.run(["lsblk","-dn","-o","MODEL","/dev/"+name],capture_output=True,text=True,timeout=2).stdout.strip()
+                    if full_model: model=full_model
+                except Exception: pass
+                stat=list(map(int,(entry/"stat").read_text().split())); now[name]=(stat[2],stat[6],time.monotonic())
+                prev=_disk_previous.get(name); elapsed=(now[name][2]-prev[2]) if prev else 0
+                rbps=round((stat[2]-prev[0])*512/elapsed) if prev and elapsed>0 and stat[2]>=prev[0] else None
+                wbps=round((stat[6]-prev[1])*512/elapsed) if prev and elapsed>0 and stat[6]>=prev[1] else None
+                used=free=0; attached=mounts.get(name,[]); mount_names=[]
+                for mp,source in attached:
+                    mount_names.append(mp)
+                    try:
+                        v=os.statvfs(mp); used+=((v.f_blocks-v.f_bfree)*v.f_frsize); free+=(v.f_bavail*v.f_frsize)
+                    except OSError: pass
+                smart="UNKNOWN"; temp=None
+                try:
+                    out=subprocess.run(["smartctl","-A","/dev/"+name],capture_output=True,text=True,timeout=3).stdout
+                    for line in out.splitlines():
+                        low=line.lower()
+                        if any(k in low for k in ("temperature_celsius","airflow_temperature_cel","temperature:")):
+                            vals=[x for x in line.split() if x.isdigit()]
+                            if vals: temp=int(vals[-1]); break
+                    health=subprocess.run(["smartctl","-H","/dev/"+name],capture_output=True,text=True,timeout=3).stdout
+                    if "PASSED" in health: smart="PASSED"
+                    elif "FAILED" in health: smart="FAILED"
+                except Exception: pass
+                devices.append({"dev":"/dev/"+name,"model":model or "UNKNOWN","capacity_b":capacity,"used_b":used if attached else None,"free_b":free if attached else None,"mounts":mount_names or ["не смонтирован"],"smart":smart,"temp":temp,"read_bps":rbps,"write_bps":wbps})
+            except (OSError,ValueError): continue
+        _disk_previous=now
+    except Exception:
+        return []
+    return devices
+
+
 def _snapshot():
     # Keep browser refreshes on hardware-only functions. The legacy snapshot also
     # queries opportunities, pipeline and CRM status, which belongs to the timer.
@@ -62,7 +116,7 @@ def _snapshot():
         "temp": legacy["temp_c"](),
         "mem": legacy["mem"](),
         "gpu": legacy["gpu"](),
-        "disks": legacy["disks"](),
+        "disks": _disks(),
     }
     with _lock:
         saved=monitoring.load_last_snapshot()
