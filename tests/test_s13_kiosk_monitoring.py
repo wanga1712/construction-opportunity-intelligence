@@ -15,6 +15,13 @@ from s13_kiosk_wip92_metrics import _event_kind, _parse_stage_state
 TZ=ZoneInfo("Europe/Moscow")
 
 class MonitoringTests(unittest.TestCase):
+    def setUp(self):
+        self._event_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._event_tmp.cleanup)
+        event_patch = patch.object(monitor, "EVENT_DB", str(Path(self._event_tmp.name) / "events.sqlite3"))
+        event_patch.start()
+        self.addCleanup(event_patch.stop)
+
     def test_post_baseline_sync_ids_join_without_admission_filter(self):
         from unittest.mock import patch
         baseline = "2026-12-28T21:15:06+03:00"
@@ -189,6 +196,74 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(payload["ready_waiting"]+payload["delayed_retries"],4)
         self.assertEqual(payload["unique_crm_ids"],4)
         self.assertTrue(any("stage5_parse_jobs" in call.args[1] for call in query.call_args_list))
+
+    def test_opening_balance_is_frozen_per_stage_and_per_msk_day(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(monitor, "EVENT_DB", str(Path(td)/"events.sqlite3")):
+            first = {"stages": {
+                "sync": {"available": True, "signal_supported": True, "remaining": 600, "source": "sync", "observed_at": "t1"},
+                "admission": {"available": True, "signal_supported": True, "remaining": 20, "source": "admission", "observed_at": "t1"},
+                "parse": {"available": True, "signal_supported": True, "remaining": 7, "source": "stage5", "observed_at": "t1"},
+                "category": {"available": True, "signal_supported": False, "remaining": None},
+            }}
+            opening1 = monitor.freeze_daily_opening_balances(first, "2027-01-02")
+            later = {"stages": {"sync": {"available": True, "signal_supported": True, "remaining": 620, "source": "sync", "observed_at": "t2"},
+                                "parse": {"available": True, "signal_supported": True, "remaining": 3, "source": "stage5", "observed_at": "t2"}}}
+            opening2 = monitor.freeze_daily_opening_balances(later, "2027-01-02")
+            next_day = monitor.freeze_daily_opening_balances(later, "2027-01-03")
+            self.assertEqual(opening1["sync"], 600)
+            self.assertEqual(opening2["sync"], 600)
+            self.assertEqual(opening2["parse"], 7)
+            self.assertIsNone(opening1["category"])
+            self.assertEqual(next_day["sync"], 620)
+            self.assertEqual(next_day["parse"], 3)
+            self.assertIsNone(next_day["category"])
+
+    def test_opening_balance_corrects_later_freeze_to_earliest_saved_poll(self):
+        day = "2027-01-02"
+        with sqlite3.connect(monitor.EVENT_DB) as db:
+            monitor._init(db)
+            db.execute(
+                "INSERT INTO kiosk_stage_poll(stage,observed_at,active,payload) VALUES(?,?,?,?)",
+                ("parse", "2027-01-02T10:00:00+03:00", 1,
+                 '{"available":true,"signal_supported":true,"remaining":595,"source":"stage5_parse_jobs"}'),
+            )
+            db.execute(
+                "INSERT INTO kiosk_monitor_meta(key,value) VALUES(?,?)",
+                (monitor._opening_balance_key(day, "parse"),
+                 '{"count":593,"captured_at":"2027-01-02T10:55:16+03:00","source":"stage5_parse_jobs"}'),
+            )
+        current = {"stages": {"parse": {"available": True, "signal_supported": True,
+                                          "remaining": 593, "source": "stage5_parse_jobs"}}}
+        opening = monitor.freeze_daily_opening_balances(current, day)
+        self.assertEqual(opening["parse"], 595)
+        with sqlite3.connect(monitor.EVENT_DB) as db:
+            saved = db.execute("SELECT value FROM kiosk_monitor_meta WHERE key=?",
+                               (monitor._opening_balance_key(day, "parse"),)).fetchone()[0]
+        self.assertIn('"count":595', saved)
+
+    def test_immediate_refresh_ignores_schedule_and_does_not_mark_slot(self):
+        class FakeMetrics:
+            def collect_metrics(self, force=False):
+                self.assert_forced = force
+                return {"captured_at": "2027-01-02T00:01:00+03:00", "stages": {}}
+        fake = FakeMetrics()
+        discovery = {"stages": {name: {"available": True, "signal_supported": True, "remaining": 0,
+                                              "statuses": [], "observed_at": "2027-01-02T00:01:00+03:00"}
+                                     for name in ("sync", "admission", "primary", "download", "parse")}}
+        with tempfile.TemporaryDirectory() as td, patch.object(monitor, "SNAPSHOT_FILE", str(Path(td)/"snapshot.json")), \
+             patch.object(monitor, "EVENT_DB", str(Path(td)/"events.sqlite3")), \
+             patch.object(monitor, "discover_and_poll", return_value=discovery), \
+             patch.object(monitor, "_slot_seen") as slot_seen:
+            result = monitor.run_immediate_refresh(fake, reason="service_start")
+            saved = monitor.load_last_snapshot()
+        self.assertTrue(fake.assert_forced)
+        self.assertEqual(result["kind"], "immediate_full")
+        self.assertEqual(saved["monitoring"]["refresh_trigger"], "service_start")
+        slot_seen.assert_not_called()
+
+    def test_resume_gap_detector_ignores_normal_poll_and_detects_suspend(self):
+        self.assertFalse(monitor.resume_gap_detected(1000, 1000, 1020, 1020))
+        self.assertTrue(monitor.resume_gap_detected(1000, 1000, 5000, 1040, threshold=60))
 
     def test_base_schedule_counts(self):
         weekday=[datetime(2026,12,16,h,m,tzinfo=TZ) for h in range(24) for m in (0,15,30,45) if monitor.is_base_snapshot_time(datetime(2026,12,16,h,m,tzinfo=TZ))]

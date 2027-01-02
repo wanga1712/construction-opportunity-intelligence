@@ -106,6 +106,42 @@ class KioskHandler(legacy["H"]):
             return
         super().do_GET()
 
+def _refresh_analytics(reason):
+    if not _refresh_lock.acquire(blocking=False):
+        return False
+    try:
+        monitoring.run_immediate_refresh(metrics, reason=reason)
+        saved = monitoring.load_last_snapshot()
+        if saved is not None:
+            with _lock:
+                _cache["value"] = saved
+                _cache["at"] = time.monotonic()
+        return True
+    except Exception as exc:
+        print("KIOSK_ANALYTICS_REFRESH_FAILED", reason, type(exc).__name__, flush=True)
+        return False
+    finally:
+        _refresh_lock.release()
+
+
+def _refresh_after_start():
+    _refresh_analytics("service_start")
+
+
+def _resume_watchdog():
+    previous_wall = time.time()
+    previous_mono = time.monotonic()
+    while True:
+        time.sleep(20)
+        current_wall = time.time()
+        current_mono = time.monotonic()
+        if monitoring.resume_gap_detected(previous_wall, previous_mono, current_wall, current_mono):
+            _refresh_analytics("system_resume")
+        previous_wall, previous_mono = current_wall, current_mono
+
+
 legacy["cpu_busy"]()
 threading.Thread(target=legacy["_daily_loop"], daemon=True).start()
+threading.Thread(target=_refresh_after_start, daemon=True).start()
+threading.Thread(target=_resume_watchdog, daemon=True).start()
 ThreadingHTTPServer((os.environ.get("KIOSK_BIND", "127.0.0.1"), PORT), KioskHandler).serve_forever()

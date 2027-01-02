@@ -307,3 +307,18 @@ This entry supersedes the earlier notes claiming Stage5 XLS/ODS dependencies and
 The parser content-success criterion now requires at least two extracted rows with at least two non-empty cells each, plus a content marker. Prose-only line metadata remains REVIEW_REQUIRED. Parser version is stage5-v3 so the existing producer schedules current V5 documents lacking a v3 result; it excludes files already marked locally deleted, preventing cleanup from causing requeue. The producer still uses the existing Stage5 queue and physical identity fence.
 
 At the latest bounded read-only DB snapshot, Stage5 jobs were 29 COMPLETED, 2 PROCESSING and 610 QUEUED (641 job rows / 614 distinct procurement IDs). Results included 46 stage5-v3 rows; automatic parsing remains active. Automatic cleanup is still disabled pending the complete v3-result and disk-cleanup acceptance gate. No Stage4 configuration or database settings changed.
+
+### 2027-01-02 — carryover and wake refresh
+- Added persistent per-stage opening balances by MSK date using existing `kiosk_monitor_meta`; current active/waiting work remains read from the live source without date bounds, and unsupported states stay unknown.
+- Dashboard now triggers a full analytics snapshot on service start and detects system resume to refresh immediately, independent of timer slots.
+- Stage5 production module files match canonical source by SHA-256; the service is active on a post-install process. Stage4 and all queues were left unchanged.
+- Targeted kiosk tests cover date rollover, frozen opening balances, immediate refresh, and resume detection.
+
+
+### 2027-01-02 - final validation and deployment
+- Isolated validation after carryover/wake-refresh changes: 25/25 kiosk monitoring tests passed; changed Python modules compile. Test event storage is temporary and isolated from the live kiosk DB.
+- Existing dashboard unit restarted at 11:03:14 MSK (PID 20494). Stage5 worker was not restarted or modified; Stage4 was not touched.
+- Live kiosk/API snapshot at 11:03:37 MSK: Stage5 opening balance 595 procurements; current queue 593 (1 with a valid active lease, 592 waiting), errors 0. Active document at procurement 488826: 33/140 files complete, previously 11/140. Queue state is not date-bounded; only daily operation counters reset at MSK midnight.
+- Physical kiosk screenshot: /tmp/wip95_kiosk_20270102_final.png, 1920x1080, SHA-256 2f85ee6a09f6c7f7aed8eabefe820d192425f4b007f413fbd065d48c677947ca. Stage5 row matches API snapshot. Unsupported counters remain unknown rather than being fabricated as zero.
+- Previously published parser corrections are installed in the active Stage5 runtime. Stage5 service remains active and its parser modules match canonical source hashes recorded above. Automatic cleanup remains disabled as required. No queue reset, Stage4 change, or parser-worker restart was performed.
+- Scope is limited to kiosk read model/runtime, operating contract, module registry, current WIP, and targeted monitoring tests. Unrelated Stage4 edits and untracked artifacts remain untouched.

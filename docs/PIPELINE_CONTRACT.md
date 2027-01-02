@@ -25,3 +25,7 @@ There are seven target processing boundaries, retaining legacy identifiers here 
 - Other stage owners, exact state names, transition predicates and schema changes must be verified in their own WIPs. Do not invent runtime state values in this document.
 
 The technical pipeline is distinct from commercial lifecycle, medal lineage and user-facing availability. Kiosk monitoring is observational, not business authority. Existing approved commercial timing and lifecycle rules remain applicable. This document changes target scope only; it does not deploy code, mutate databases, queues or services, or establish implementation success.
+
+## Суточный учёт и перенос очередей киоска
+
+Для всех восьми этапов суточные поступления и завершения считаются по фактическим временным меткам в интервале 00:00–24:00 `Europe/Moscow`. Остаток на начало суток фиксируется при первом доступном достоверном снимке каждого этапа и сохраняется неизменным до следующей даты; его значение и время фиксации сохраняются в существующем `kiosk_monitor_meta`. Текущие задания, отложенные повторы, незавершённые ошибки и HOLD не обнуляются при смене суток, сне или перезапуске S13; они восстанавливаются из штатных источников БД. Новые суточные счётчики начинаются с нуля, а рабочий остаток переносится. Если источник недоступен или состояние не доказано, киоск показывает неизвестное значение, а не ноль. При старте мониторинга и после пробуждения выполняется немедленный полный снимок независимо от расписания таймера.

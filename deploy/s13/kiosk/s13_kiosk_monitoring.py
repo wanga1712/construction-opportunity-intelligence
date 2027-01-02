@@ -1,7 +1,7 @@
 """Scheduling and durable observations for the existing S13 kiosk analytics timer."""
 from __future__ import annotations
 import json, os, sqlite3, subprocess, time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Europe/Moscow")
@@ -135,7 +135,7 @@ def discover_and_poll(full_data=None) -> dict:
                     "queue_jobs":active_jobs,"unique_crm_ids":len(active_queue_ids | (accepted-queued)),"working":working[0],
                     "waiting":waiting,"ready_waiting":ready[0],"delayed_retries":delayed[0],
                     "awaiting_queue_placement":awaiting_placement,"by_medal":by_medal,"unleased_processing":unleased[0],
-                    "errors":errors[0],"remaining":active_jobs,"statuses":[
+                    "errors":errors[0],"remaining":len(active_queue_ids | (accepted-queued)),"statuses":[
                       {"state":"PROCESSING_VALID_LEASE","jobs":working[0],"unique_crm_ids":working[1]},
                       {"state":"READY","jobs":ready[0],"unique_crm_ids":ready[1]},
                       {"state":"DELAYED_RETRY","jobs":delayed[0],"unique_crm_ids":delayed[1]},
@@ -198,7 +198,7 @@ def discover_and_poll(full_data=None) -> dict:
                 # The first three CRM sources expose no lease/heartbeat fields.
                 unleased=sum(x["jobs"] for x in groups if x["state"].upper() in WORKING)
                 ready=sum(x["jobs"] for x in groups if x["state"].upper() in {"PENDING","QUEUED","RETRY"})
-                payload={"available":True,"signal_supported":True,"source":q[1].split(" FROM ")[1].split(" WHERE ")[0],"queue_jobs":active_jobs,"unique_crm_ids":unique_ids,"working":0,"waiting":ready,"ready_waiting":ready,"delayed_retries":0,"awaiting_queue_placement":None,"unleased_processing":unleased,"errors":errors,"remaining":active_jobs,"statuses":groups,"elapsed_ms":round((time.monotonic()-t)*1000)}
+                payload={"available":True,"signal_supported":True,"source":q[1].split(" FROM ")[1].split(" WHERE ")[0],"queue_jobs":active_jobs,"unique_crm_ids":unique_ids,"working":0,"waiting":ready,"ready_waiting":ready,"delayed_retries":0,"awaiting_queue_placement":None,"unleased_processing":unleased,"errors":errors,"remaining":unique_ids,"statuses":groups,"elapsed_ms":round((time.monotonic()-t)*1000)}
             except Exception as exc:
                 payload={"available":False,"signal_supported":True,"source":q[1],"error":type(exc).__name__,"elapsed_ms":round((time.monotonic()-t)*1000)}
         else:
@@ -263,6 +263,14 @@ def stage_freshness(data, discovery, metrics_module=None):
                 "reason": "daily operation source is unavailable",
                 "stages": {},
             }
+    # Freeze the opening backlog once per MSK day; current queue values continue to refresh.
+    opening_day = (data.get("daily_operations") or {}).get("date") or datetime.now(TZ).date().isoformat()
+    opening = freeze_daily_opening_balances(discovery, opening_day)
+    daily_stages = (data.setdefault("daily_operations", {}).setdefault("stages", {}))
+    for stage_name in STAGES:
+        daily_stages.setdefault(stage_name, {})["opening_balance"] = opening.get(stage_name)
+    data["daily_operations"]["opening_balance_captured_for"] = opening_day
+
     # Refresh the cumulative pipeline workset from this same poll's source snapshot.
     # The selector is intentionally not rerun here; new memberships are admitted on full snapshots.
     if metrics_module is not None and data.get("stage_worksets",{}).get("available"):
@@ -329,6 +337,100 @@ def stage_freshness(data, discovery, metrics_module=None):
             "procurements":int(working.get("unique_crm_ids",0) or 0)+int(unleased.get("unique_crm_ids",0) or 0)+int(ready.get("unique_crm_ids",0) or 0)+int(delayed.get("unique_crm_ids",0) or 0)}
     data["monitoring"]={**discovery,"stages":stages,"active_stage_poll_interval_minutes":15,"queue_discovery_interval_minutes":15}
     return data
+
+
+def _opening_balance_key(day: str, stage: str) -> str:
+    return f"daily_opening:{day}:{stage}"
+
+
+def freeze_daily_opening_balances(discovery: dict, day: str | None = None) -> dict:
+    """Persist each stage's first authoritative backlog count for an MSK day.
+
+    Unsupported or failed sources remain unknown and are not frozen as zero. Existing
+    values are immutable for that day, so later queue transitions cannot rewrite the
+    opening balance.
+    """
+    day = day or datetime.now(TZ).date().isoformat()
+    stages = discovery.get("stages") or {}
+    result = {}
+    os.makedirs(os.path.dirname(EVENT_DB), exist_ok=True)
+    with sqlite3.connect(EVENT_DB, timeout=5) as db:
+        _init(db)
+        for stage in STAGES:
+            key = _opening_balance_key(day, stage)
+            row = db.execute("SELECT value FROM kiosk_monitor_meta WHERE key=?", (key,)).fetchone()
+            next_day = (datetime.fromisoformat(day).date() + timedelta(days=1)).isoformat()
+            first = db.execute(
+                "SELECT observed_at,payload FROM kiosk_stage_poll "
+                "WHERE stage=? AND observed_at>=? AND observed_at<? ORDER BY observed_at,id LIMIT 1",
+                (stage, f"{day}T00:00:00", f"{next_day}T00:00:00"),
+            ).fetchone()
+            first_payload = {}
+            if first:
+                try:
+                    first_payload = json.loads(first[1])
+                except (TypeError, ValueError):
+                    first_payload = {}
+            first_count = first_payload.get("remaining")
+            first_valid = (first_payload.get("available") and first_payload.get("signal_supported")
+                           and isinstance(first_count, int) and first_count >= 0)
+            if row:
+                try:
+                    previous = json.loads(row[0])
+                except (TypeError, ValueError):
+                    previous = {}
+                # Correct the initial implementation's mid-day capture once, using the
+                # earliest persisted authoritative observation for this MSK date.
+                if first_valid and first[0] and first[0] < (previous.get("captured_at") or ""):
+                    previous = {"count": first_count, "captured_at": first[0],
+                                "source": first_payload.get("source")}
+                    db.execute("UPDATE kiosk_monitor_meta SET value=? WHERE key=?",
+                               (json.dumps(previous, ensure_ascii=False, separators=(",", ":")), key))
+                result[stage] = previous.get("count")
+                continue
+            payload = first_payload if first_valid else (stages.get(stage) or {})
+            count = payload.get("remaining")
+            if (payload.get("available") and payload.get("signal_supported")
+                    and isinstance(count, int) and count >= 0):
+                captured_at = first[0] if first_valid else payload.get("observed_at")
+                value = {"count": count, "captured_at": captured_at, "source": payload.get("source")}
+                db.execute("INSERT INTO kiosk_monitor_meta(key,value) VALUES(?,?)",
+                           (key, json.dumps(value, ensure_ascii=False, separators=(",", ":"))))
+                result[stage] = count
+            else:
+                result[stage] = None
+        db.commit()
+    return result
+
+
+def run_immediate_refresh(metrics_module, reason="startup"):
+    """Refresh and persist a complete kiosk snapshot, ignoring timer slots/windows."""
+    started = time.monotonic()
+    now = datetime.now(TZ)
+    data = metrics_module.collect_metrics(force=True)
+    discovery = discover_and_poll(full_data=data)
+    data = stage_freshness(data, discovery, metrics_module)
+    stages = data.get("monitoring", {}).get("stages", {})
+    for name in STAGES:
+        stage_event = (data.get("events", {}).get("pipeline", {}).get("stages", {}).get(name) or {})
+        if name in stages:
+            stages[name]["last_full_snapshot_at"] = now.isoformat(timespec="seconds")
+            stages[name]["arrived_today"] = stage_event.get("arrived_today")
+            stages[name]["completed_today"] = stage_event.get("completed_today")
+    data.setdefault("monitoring", {}).update({
+        "last_full_snapshot_at": now.isoformat(timespec="seconds"),
+        "full_snapshot_elapsed_ms": round((time.monotonic() - started) * 1000),
+        "timezone": "Europe/Moscow", "refresh_trigger": reason,
+    })
+    save_last_snapshot(data)
+    return {"kind": "immediate_full", "reason": reason,
+            "elapsed_ms": data["monitoring"]["full_snapshot_elapsed_ms"],
+            "captured_at": data.get("captured_at")}
+
+
+def resume_gap_detected(previous_wall, previous_mono, current_wall, current_mono, threshold=60):
+    """Detect suspend/resume when wall time advances materially more than monotonic time."""
+    return ((current_wall - previous_wall) - (current_mono - previous_mono)) > threshold
 
 
 def _slot_key(now):
